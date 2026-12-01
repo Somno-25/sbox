@@ -739,7 +739,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
         open={linksTarget !== null}
         onClose={() => setLinksTarget(null)}
         title={linksTarget ? `复制节点链接 · ${linksTarget.name}` : "复制节点链接"}
-        description="支持通用标准 URI 与原生 Loon 节点配置行，点击即复制到剪贴板"
+        description="点击下方链接框或复制按钮即可复制到剪贴板"
         size="lg"
         footer={
           <Button variant="ghost" size="sm" onClick={() => setLinksTarget(null)}>
@@ -748,7 +748,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
         }
       >
         <div className="space-y-4">
-          {/* Format Toggle + One-Click Bar */}
+          {/* Format Toggle + Copy All (only when >1 entries) */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="inline-flex rounded-md border border-hairline bg-recessed p-0.5 text-xs">
               <button
@@ -761,7 +761,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
                     : "text-ink-muted hover:text-ink",
                 )}
               >
-                通用 URI (vless:// ...)
+                通用 URI
               </button>
               <button
                 type="button"
@@ -773,44 +773,9 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
                     : "text-ink-muted hover:text-ink",
                 )}
               >
-                Loon 原生行 (节点 = VLESS, ...)
+                Loon 原生行
               </button>
             </div>
-
-            {!linksLoading && !linksError && linkItems.length === 1 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  variant="primary"
-                  size="xs"
-                  disabled={!linkItems[0].uri}
-                  onClick={() =>
-                    void copyLinkValue("quick-uri", linkItems[0].uri, "通用 URI")
-                  }
-                >
-                  {copiedLinkKey === "quick-uri" ? (
-                    <Check className="h-3 w-3" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copiedLinkKey === "quick-uri" ? "已复制 URI" : "一键复制 URI"}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  disabled={!linkItems[0].loon}
-                  onClick={() =>
-                    void copyLinkValue("quick-loon", linkItems[0].loon, "Loon 原生行")
-                  }
-                >
-                  {copiedLinkKey === "quick-loon" ? (
-                    <Check className="h-3 w-3 text-ok" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copiedLinkKey === "quick-loon" ? "已复制 Loon 行" : "一键复制 Loon 行"}
-                </Button>
-              </div>
-            )}
 
             {!linksLoading && !linksError && linkItems.length > 1 && (
               <Button
@@ -869,6 +834,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
                 const value = linkFormat === "loon" ? item.loon : item.uri;
                 const copyKey = `item-${idx}-${linkFormat}`;
                 const isCopied = copiedLinkKey === copyKey;
+                const copyLabel = `${item.name} (${linkFormat === "loon" ? "Loon 行" : "URI"})`;
                 return (
                   <div
                     key={`${item.member_id}-${item.name}-${idx}`}
@@ -887,13 +853,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
                         variant={isCopied ? "secondary" : "outline"}
                         size="xs"
                         disabled={!value}
-                        onClick={() =>
-                          void copyLinkValue(
-                            copyKey,
-                            value,
-                            `${item.name} (${linkFormat === "loon" ? "Loon 行" : "URI"})`,
-                          )
-                        }
+                        onClick={() => void copyLinkValue(copyKey, value, copyLabel)}
                       >
                         {isCopied ? (
                           <Check className="h-3 w-3 text-ok" />
@@ -905,7 +865,19 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
                     </div>
 
                     {value ? (
-                      <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded border border-hairline bg-recessed px-2.5 py-2 font-mono text-[11px] leading-relaxed text-ink select-all">
+                      <pre
+                        role="button"
+                        tabIndex={0}
+                        title="点击复制链接"
+                        onClick={() => void copyLinkValue(copyKey, value, copyLabel)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            void copyLinkValue(copyKey, value, copyLabel);
+                          }
+                        }}
+                        className="max-h-24 cursor-pointer overflow-auto whitespace-pre-wrap break-all rounded border border-hairline bg-recessed px-2.5 py-2 font-mono text-[11px] leading-relaxed text-ink transition-colors hover:border-accent/55"
+                      >
                         {value}
                       </pre>
                     ) : (

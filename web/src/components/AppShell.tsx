@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpCircle,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -24,13 +25,20 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatSpeed } from "@/lib/format";
+import {
+  formatVersionTag,
+  readCachedUpdateCheck,
+  writeCachedUpdateCheck,
+} from "@/lib/version";
 import { useTheme } from "@/contexts/ThemeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNode } from "@/contexts/NodeContext";
 import { Badge, Button, StatusDot } from "@/components/ui/primitives";
-import type { CoreStatus, MetricsSnapshot } from "@/types/api";
+import { PanelUpgradeModal } from "@/components/PanelUpgradeModal";
+import type { CoreStatus, MetricsSnapshot, PanelUpdateCheckResult } from "@/types/api";
 
 export type ViewMode = "master" | "node";
 
@@ -112,6 +120,11 @@ export function AppShell({
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [nodeMenuOpen, setNodeMenuOpen] = useState(false);
+  const [fallbackVersion, setFallbackVersion] = useState("");
+  const [updateCheck, setUpdateCheck] = useState<PanelUpdateCheckResult | null>(() =>
+    readCachedUpdateCheck(),
+  );
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
   const desktopSwitcherRef = useRef<HTMLDivElement | null>(null);
   const mobileSwitcherRef = useRef<HTMLDivElement | null>(null);
 
@@ -121,6 +134,44 @@ export function AppShell({
 
   const viewMode = getViewMode(route);
   const navItems = viewMode === "master" ? MASTER_NAV_ITEMS : NODE_NAV_ITEMS;
+  const displayVersion = formatVersionTag(status?.panel_version || fallbackVersion);
+
+  useEffect(() => {
+    if (status?.panel_version) return;
+    let cancelled = false;
+    api
+      .getPanelVersion()
+      .then((res) => {
+        if (!cancelled && res.current_version) {
+          setFallbackVersion(res.current_version);
+        }
+      })
+      .catch(() => {
+        // Ignore version fallback errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [status?.panel_version]);
+
+  useEffect(() => {
+    if (updateCheck) return;
+    let cancelled = false;
+    api
+      .checkPanelUpdate()
+      .then((res) => {
+        if (!cancelled) {
+          setUpdateCheck(res);
+          writeCachedUpdateCheck(res);
+        }
+      })
+      .catch(() => {
+        // Silent background update check
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [updateCheck]);
 
   useEffect(() => {
     setNodeMenuOpen(false);
@@ -216,8 +267,15 @@ export function AppShell({
           </svg>
           {!isCompact && (
             <div className="min-w-0">
-              <div className="font-mono text-sm font-semibold tracking-tight text-ink">
-                sbox-panel
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-sm font-semibold tracking-tight text-ink">
+                  sbox-panel
+                </span>
+                {displayVersion && (
+                  <span className="rounded border border-hairline bg-recessed px-1.5 py-0.2 font-mono text-[10px] font-medium text-accent">
+                    {displayVersion}
+                  </span>
+                )}
               </div>
               <div className="truncate font-mono text-[10px] text-ink-muted">
                 {viewMode === "master"
@@ -546,18 +604,32 @@ export function AppShell({
 
           <div className="flex items-center gap-2 sm:gap-3">
             {viewMode === "master" ? (
-              /* Master Mode: clean cluster online nodes status chip only */
-              <button
-                type="button"
-                onClick={() => handleSelect("/")}
-                className="inline-flex items-center gap-2 rounded-md border border-hairline bg-recessed px-2.5 py-1 text-xs text-ink hover:border-hairline-strong"
-                title="查看集群节点状态"
-              >
-                <StatusDot state={onlineCount > 0 ? "ok" : "idle"} />
-                <span className="font-mono tabular-nums">
-                  {onlineCount}/{nodes.length} 在线
-                </span>
-              </button>
+              /* Master Mode: update pill (if available) + clean cluster online status chip */
+              <>
+                {updateCheck?.has_update && updateCheck.latest_version && (
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-accent/45 bg-accent/10 px-2.5 py-1 font-mono text-xs font-medium text-accent transition-colors hover:bg-accent/20"
+                    title="点击查看新版发布日志并原地升级"
+                  >
+                    <ArrowUpCircle className="h-3.5 w-3.5" />
+                    <span>↑ {formatVersionTag(updateCheck.latest_version)} 可升级</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => handleSelect("/")}
+                  className="inline-flex items-center gap-2 rounded-md border border-hairline bg-recessed px-2.5 py-1 text-xs text-ink hover:border-hairline-strong"
+                  title="查看集群节点状态"
+                >
+                  <StatusDot state={onlineCount > 0 ? "ok" : "idle"} />
+                  <span className="font-mono tabular-nums">
+                    {onlineCount}/{nodes.length} 在线
+                  </span>
+                </button>
+              </>
             ) : (
               /* Node Mode: live TX/RX speed pill + node sing-box core status LED */
               <>
@@ -609,6 +681,13 @@ export function AppShell({
           {children}
         </main>
       </div>
+
+      <PanelUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        initialCheck={updateCheck}
+        onCheckResult={(res) => setUpdateCheck(res)}
+      />
     </div>
   );
 }

@@ -4,6 +4,55 @@ export interface AuthStatusResponse {
   username?: string;
   totp_enabled: boolean;
   base_path: string;
+  panel_version?: string;
+}
+
+export interface PanelVersionInfo {
+  current_version: string;
+  repo: string;
+  os: string;
+  arch: string;
+  can_self_upgrade: boolean;
+}
+
+export interface PanelUpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_url?: string;
+  published_at?: string;
+  notes?: string;
+  asset_name?: string;
+  download_url?: string;
+  checksums_url?: string;
+  size?: number;
+  can_self_upgrade: boolean;
+  reason?: string;
+}
+
+export interface PanelUpgradeRequest {
+  version?: string;
+  proxy_url?: string;
+}
+
+export interface PanelSelfUpgradeResult {
+  success: boolean;
+  from_version: string;
+  to_version: string;
+  binary_path?: string;
+  restarting: boolean;
+  message: string;
+}
+
+export interface PanelUpgradeAgentItem {
+  node_id: number;
+  node_name: string;
+  result: PanelSelfUpgradeResult;
+}
+
+export interface PanelUpgradeAllResponse {
+  master: PanelSelfUpgradeResult;
+  agents: PanelUpgradeAgentItem[];
 }
 
 export interface SetupRequest {

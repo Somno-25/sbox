@@ -21,6 +21,7 @@ import (
 
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
+	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
 	"github.com/sbox-panel/sbox-panel/internal/telemetry"
 )
 
@@ -162,7 +163,9 @@ func runAgent(ctx context.Context, cfg AgentConfig, opts agentOptions) error {
 		telInterval = agentTelemetryInterval
 	}
 
-	pubV4, pubV6 := detectLocalPublicIPs()
+	ipCtx, ipCancel := context.WithTimeout(ctx, agentIPDetectTimeout)
+	pubV4, pubV6 := detectAgentPublicIPs(ipCtx)
+	ipCancel()
 
 	runner := &agentRunner{
 		cfg:               cfg,
@@ -826,6 +829,43 @@ func (a *agentRunner) handleRPC(agentCtx, sessionCtx context.Context, sess *agen
 		var p inspectCertReq
 		if err = json.Unmarshal(req.Payload, &p); err == nil {
 			resp, err = cert.InspectCertFiles(p.CertPath, p.KeyPath)
+		}
+
+	case MethodPanelSelfUpgrade:
+		var opts selfupgrade.UpgradeOptions
+		if err = json.Unmarshal(req.Payload, &opts); err == nil {
+			opts.DataDir = a.dataDir
+			opts.CurrentVersion = a.cfg.AgentVersion
+			if a.cfg.SelfUpgradeAPIBase != "" {
+				opts.APIBaseURL = a.cfg.SelfUpgradeAPIBase
+			}
+			opCtx, cancel := context.WithTimeout(agentCtx, longRPCTimeout)
+			res, newExePath, upErr := selfupgrade.PrepareUpgrade(opCtx, opts)
+			cancel()
+			if upErr != nil {
+				err = upErr
+			} else {
+				canRestart := a.cfg.OnSelfUpgradeRestart != nil || selfupgrade.CanSelfUpgrade()
+				res.Restarting = canRestart
+				_ = a.sendRPCResponse(sess, req.ID, res, nil)
+				if canRestart && newExePath != "" {
+					go func(targetExe, toVer string) {
+						time.Sleep(500 * time.Millisecond)
+						a.telHub.PublishLog("info", "agent", fmt.Sprintf("restarting agent in-place to %s (%s)", toVer, targetExe))
+						_ = a.coreMgr.Stop()
+						a.telHub.Stop()
+						_ = sess.conn.Close()
+						reexec := a.cfg.OnSelfUpgradeRestart
+						if reexec == nil {
+							reexec = selfupgrade.ReExecSelf
+						}
+						if execErr := reexec(targetExe); execErr != nil {
+							log.Printf("agent: in-place self-upgrade restart failed: %v", execErr)
+						}
+					}(newExePath, res.ToVersion)
+				}
+				return
+			}
 		}
 
 	default:

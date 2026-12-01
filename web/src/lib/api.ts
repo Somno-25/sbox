@@ -34,6 +34,11 @@ import type {
   NodeUpgradeBatchResponse,
   NodeView,
   OutboundsResponse,
+  PanelSelfUpgradeResult,
+  PanelUpdateCheckResult,
+  PanelUpgradeAllResponse,
+  PanelUpgradeRequest,
+  PanelVersionInfo,
   ProxyDelayResponse,
   ProxyGroupsResponse,
   RealityKeypair,
@@ -272,6 +277,29 @@ export const api = {
     request<NodeUpgradeBatchResponse>("/nodes/upgrade-all", {
       method: "POST",
       body: payload,
+    }),
+
+  // Panel Self-Upgrade (Master & Remote Agents)
+  getPanelVersion: () => request<PanelVersionInfo>("/panel/version"),
+
+  checkPanelUpdate: () => request<PanelUpdateCheckResult>("/panel/update/check"),
+
+  upgradeMasterPanel: (payload?: PanelUpgradeRequest) =>
+    request<PanelSelfUpgradeResult>("/panel/upgrade", {
+      method: "POST",
+      body: payload ?? {},
+    }),
+
+  upgradeAgentNode: (id: number, payload?: PanelUpgradeRequest) =>
+    request<PanelSelfUpgradeResult>(`/nodes/${id}/upgrade-agent`, {
+      method: "POST",
+      body: payload ?? {},
+    }),
+
+  upgradeAllPanelNodes: (payload?: PanelUpgradeRequest) =>
+    request<PanelUpgradeAllResponse>("/nodes/upgrade-panel-all", {
+      method: "POST",
+      body: payload ?? {},
     }),
 
   // Dashboard (node-scoped)

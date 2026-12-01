@@ -48,7 +48,8 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/var/lib/sbox-agent
+# /var/lib/sbox-agent stores managed sing-box/config/certs; /usr/local/bin allows in-place self-upgrade.
+ReadWritePaths=/var/lib/sbox-agent /usr/local/bin
 
 StandardOutput=journal
 StandardError=journal

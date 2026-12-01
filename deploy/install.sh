@@ -743,9 +743,74 @@ state_dir_block() {
   fi
 }
 
+readwrite_paths_value() {
+  local bin_dir
+  bin_dir="$(dirname "${INSTALL_PATH}")"
+  if [ -z "$bin_dir" ] || [ "$bin_dir" = "$DATA_DIR" ] || [ "$bin_dir" = "." ] || [ "$bin_dir" = "/" ]; then
+    printf '%s' "$DATA_DIR"
+  else
+    printf '%s %s' "$DATA_DIR" "$bin_dir"
+  fi
+}
+
+# Ensure an existing ProtectSystem=strict unit grants write access to the binary
+# directory so Web UI / RPC in-place self-upgrade can atomically replace the binary.
+ensure_unit_readwrite_bin_dir() {
+  [ -f "$SERVICE_PATH" ] || return 0
+  grep -Eq '^[[:space:]]*ProtectSystem[[:space:]]*=[[:space:]]*strict([[:space:]]|$)' "$SERVICE_PATH" || return 0
+
+  local bin_dir rw_default tmp_unit
+  bin_dir="$(dirname "${INSTALL_PATH}")"
+  [ -n "$bin_dir" ] && [ "$bin_dir" != "." ] && [ "$bin_dir" != "/" ] || return 0
+
+  if awk -v target="$bin_dir" '
+    /^[[:space:]]*ReadWritePaths[[:space:]]*=/ {
+      line = $0
+      sub(/^[[:space:]]*ReadWritePaths[[:space:]]*=[[:space:]]*/, "", line)
+      n = split(line, parts, /[[:space:]]+/)
+      for (i = 1; i <= n; i++) {
+        if (parts[i] == target) { found = 1; exit 0 }
+      }
+    }
+    END { exit (found ? 0 : 1) }
+  ' "$SERVICE_PATH"; then
+    return 0
+  fi
+
+  rw_default="$(readwrite_paths_value)"
+  tmp_unit="${TMP_DIR}/$(basename "$SERVICE_PATH").patched"
+
+  if grep -Eq '^[[:space:]]*ReadWritePaths[[:space:]]*=' "$SERVICE_PATH"; then
+    awk -v add="$bin_dir" '
+      !done && /^[[:space:]]*ReadWritePaths[[:space:]]*=/ {
+        sub(/[[:space:]]*$/, "", $0)
+        print $0 " " add
+        done = 1
+        next
+      }
+      { print }
+    ' "$SERVICE_PATH" > "$tmp_unit"
+  else
+    awk -v rw="$rw_default" '
+      !done && /^[[:space:]]*ProtectSystem[[:space:]]*=[[:space:]]*strict/ {
+        print
+        print "ReadWritePaths=" rw
+        done = 1
+        next
+      }
+      { print }
+    ' "$SERVICE_PATH" > "$tmp_unit"
+  fi
+
+  chmod 0644 "$tmp_unit"
+  mv -f "$tmp_unit" "$SERVICE_PATH"
+  log_info "Updated ReadWritePaths in ${SERVICE_PATH} to include ${bin_dir} for in-place self-upgrade."
+}
+
 write_systemd_unit() {
-  local state_block
+  local state_block rw_paths
   state_block="$(state_dir_block)"
+  rw_paths="$(readwrite_paths_value)"
 
   cat > "$SERVICE_PATH" <<EOF
 [Unit]
@@ -783,7 +848,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=${DATA_DIR}
+ReadWritePaths=${rw_paths}
 
 StandardOutput=journal
 StandardError=journal
@@ -813,8 +878,9 @@ write_agent_env() {
 }
 
 write_agent_unit() {
-  local state_block insecure_flag=""
+  local state_block rw_paths insecure_flag=""
   state_block="$(state_dir_block)"
+  rw_paths="$(readwrite_paths_value)"
   if [ "$AGENT_INSECURE" -eq 1 ]; then
     insecure_flag=" --insecure"
   fi
@@ -854,7 +920,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=${DATA_DIR}
+ReadWritePaths=${rw_paths}
 
 StandardOutput=journal
 StandardError=journal
@@ -991,6 +1057,7 @@ do_install_or_upgrade() {
       write_agent_unit
       ;;
     agent-keep)
+      ensure_unit_readwrite_bin_dir
       ;;
   esac
   systemctl daemon-reload

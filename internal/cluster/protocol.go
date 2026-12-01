@@ -8,16 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
+	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
 	"github.com/sbox-panel/sbox-panel/internal/telemetry"
 )
 
@@ -124,6 +128,7 @@ type NodeController interface {
 	InspectCertFiles(ctx context.Context, certPath, keyPath string) (*cert.CertInfo, error)
 	CheckLocalPort(ctx context.Context, network string, port int) (LocalPortCheckResult, error)
 	ProbeExternalPort(ctx context.Context, req ExternalPortProbeRequest) (ExternalPortProbeResult, error)
+	UpgradePanel(ctx context.Context, opts selfupgrade.UpgradeOptions) (selfupgrade.UpgradeResult, error)
 }
 
 // HubCallbacks wires authentication, lifecycle notifications, and remote traffic accounting into Hub.
@@ -136,11 +141,13 @@ type HubCallbacks struct {
 
 // AgentConfig configures a reverse-connecting sbox-panel Agent.
 type AgentConfig struct {
-	MasterURL    string // e.g. "https://master:18080/sbox-xxxx" (auto-derives ws(s)://.../api/v1/agent/ws)
-	Token        string
-	DataDir      string
-	AgentVersion string
-	InsecureTLS  bool
+	MasterURL            string // e.g. "https://master:18080/sbox-xxxx" (auto-derives ws(s)://.../api/v1/agent/ws)
+	Token                string
+	DataDir              string
+	AgentVersion         string
+	InsecureTLS          bool
+	OnSelfUpgradeRestart func(newExePath string) error // optional; defaults to selfupgrade.ReExecSelf
+	SelfUpgradeAPIBase   string                        // optional; overrides GitHub API base in tests
 }
 
 // Wire protocol message types.
@@ -175,6 +182,7 @@ const (
 	rpcCertInspect             = "cert.inspect"
 	MethodNetCheckLocalPort    = "net.check_local_port"
 	MethodNetProbeExternalPort = "net.probe_external_port"
+	MethodPanelSelfUpgrade     = "panel.self_upgrade"
 )
 
 // wireEnvelope is the top-level JSON frame sent over the agent WebSocket tunnel.
@@ -509,6 +517,113 @@ func isPublicUnicastIP(ip net.IP) bool {
 		return false
 	}
 	return true
+}
+
+// Package-private Agent public IP echo probe settings (overridable in unit tests).
+var (
+	agentIPDetectTimeout  = 4 * time.Second
+	agentIPv4EchoServices = []string{
+		"https://api.ipify.org",
+		"https://ipv4.icanhazip.com",
+	}
+	agentIPv6EchoServices = []string{
+		"https://api6.ipify.org",
+		"https://ipv6.icanhazip.com",
+	}
+)
+
+// detectAgentPublicIPs discovers public IPv4/IPv6 addresses for an Agent node:
+// first checking directly assigned interface addresses, then concurrently probing
+// fast tcp4/tcp6 echo services (for cloud NAT VMs such as GCP/AWS/Huawei Cloud).
+func detectAgentPublicIPs(ctx context.Context) (ipv4, ipv6 string) {
+	ipv4, ipv6 = detectLocalPublicIPs()
+	if ipv4 != "" && ipv6 != "" {
+		return ipv4, ipv6
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	var wg sync.WaitGroup
+	if ipv4 == "" && len(agentIPv4EchoServices) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ipv4 = probeAgentEchoIP(ctx, agentIPv4EchoServices, false)
+		}()
+	}
+	if ipv6 == "" && len(agentIPv6EchoServices) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ipv6 = probeAgentEchoIP(ctx, agentIPv6EchoServices, true)
+		}()
+	}
+	wg.Wait()
+	return ipv4, ipv6
+}
+
+func probeAgentEchoIP(ctx context.Context, endpoints []string, wantV6 bool) string {
+	network := "tcp4"
+	if wantV6 {
+		network = "tcp6"
+	}
+	timeout := agentIPDetectTimeout
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	dialer := &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 0,
+	}
+	client := &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(dctx context.Context, _, addr string) (net.Conn, error) {
+				return dialer.DialContext(dctx, network, addr)
+			},
+		},
+	}
+
+	for _, ep := range endpoints {
+		if ctx.Err() != nil {
+			return ""
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ep, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("User-Agent", "sbox-panel-agent/1.0")
+		req.Header.Set("Accept", "text/plain")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 128))
+		_ = resp.Body.Close()
+		cancel()
+		if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			continue
+		}
+
+		ip := net.ParseIP(strings.TrimSpace(string(raw)))
+		if !isPublicUnicastIP(ip) {
+			continue
+		}
+		if wantV6 {
+			if ip.To4() == nil {
+				return ip.String()
+			}
+		} else if ip4 := ip.To4(); ip4 != nil {
+			return ip4.String()
+		}
+	}
+	return ""
 }
 
 func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {

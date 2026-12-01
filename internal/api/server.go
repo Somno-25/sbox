@@ -45,9 +45,12 @@ type Server struct {
 	telemetry         TelemetryHub
 	staticFS          fs.FS
 	dataDir           string
-	panelVersion      string
-	startedAt         time.Time
-	onPanelCertChange func()
+	panelVersion       string
+	startedAt          time.Time
+	onPanelCertChange  func()
+	triggerRestart     func(newExePath string)
+	selfUpgradeAPIBase string
+	selfUpgradeRepo    string
 
 	basePath  atomic.Value // string
 	decoyHTML atomic.Value // string
@@ -91,10 +94,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		telemetry:         cfg.Telemetry,
 		staticFS:          cfg.StaticFS,
 		dataDir:           cfg.DataDir,
-		panelVersion:      cfg.PanelVersion,
-		startedAt:         cfg.StartedAt,
-		onPanelCertChange: cfg.OnPanelCertChange,
-		autoSyncDelay:     3 * time.Second,
+		panelVersion:       cfg.PanelVersion,
+		startedAt:          cfg.StartedAt,
+		onPanelCertChange:  cfg.OnPanelCertChange,
+		triggerRestart:     cfg.TriggerRestart,
+		selfUpgradeAPIBase: cfg.SelfUpgradeAPIBase,
+		selfUpgradeRepo:    cfg.SelfUpgradeRepo,
+		autoSyncDelay:      3 * time.Second,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -169,6 +175,13 @@ func (s *Server) buildAPIRouter() chi.Router {
 			r.Post("/nodes/{id}/reset-token", s.handleResetNodeToken)
 			r.Delete("/nodes/{id}", s.handleDeleteNode)
 			r.Post("/nodes/upgrade-all", s.handleUpgradeAllNodes)
+			r.Post("/nodes/{id}/upgrade-agent", s.handleUpgradeAgentNode)
+			r.Post("/nodes/upgrade-panel-all", s.handleUpgradePanelAll)
+
+			// v1.3.0: Panel Version & In-Place Self-Upgrade
+			r.Get("/panel/version", s.handlePanelVersion)
+			r.Get("/panel/update/check", s.handlePanelUpdateCheck)
+			r.Post("/panel/upgrade", s.handlePanelUpgrade)
 
 			r.Get("/dashboard/summary", s.handleDashboardSummary)
 			r.Get("/dashboard/stream", s.handleDashboardStream)

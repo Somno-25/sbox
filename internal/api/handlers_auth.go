@@ -35,6 +35,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"username":      username,
 		"totp_enabled":  totpVal == "true",
 		"base_path":     s.BasePath(),
+		"panel_version": s.panelVersion,
 	})
 }
 

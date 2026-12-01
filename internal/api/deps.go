@@ -14,6 +14,7 @@ import (
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/cluster"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
+	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
 	"github.com/sbox-panel/sbox-panel/internal/store"
 	"github.com/sbox-panel/sbox-panel/internal/telemetry"
 )
@@ -68,17 +69,20 @@ var (
 
 // ServerConfig holds all dependencies required to construct an API Server.
 type ServerConfig struct {
-	Store             *store.Store
-	Tokens            *auth.TokenManager
-	RateLimiter       *auth.LoginRateLimiter
-	Hub               ClusterHub
-	Core              CoreManager
-	Telemetry         TelemetryHub
-	StaticFS          fs.FS
-	DataDir           string
-	PanelVersion      string
-	StartedAt         time.Time
-	OnPanelCertChange func()
+	Store              *store.Store
+	Tokens             *auth.TokenManager
+	RateLimiter        *auth.LoginRateLimiter
+	Hub                ClusterHub
+	Core               CoreManager
+	Telemetry          TelemetryHub
+	StaticFS           fs.FS
+	DataDir            string
+	PanelVersion       string
+	StartedAt          time.Time
+	OnPanelCertChange  func()
+	TriggerRestart     func(newExePath string)
+	SelfUpgradeAPIBase string
+	SelfUpgradeRepo    string
 }
 
 // fallbackHub wraps standalone CoreManager + TelemetryHub as local node id=1 when Hub is nil (used in unit tests).
@@ -338,4 +342,10 @@ func (c *fallbackLocalController) CheckLocalPort(ctx context.Context, network st
 }
 func (c *fallbackLocalController) ProbeExternalPort(ctx context.Context, req cluster.ExternalPortProbeRequest) (cluster.ExternalPortProbeResult, error) {
 	return cluster.ProbeExternalPort(ctx, req)
+}
+func (c *fallbackLocalController) UpgradePanel(ctx context.Context, opts selfupgrade.UpgradeOptions) (selfupgrade.UpgradeResult, error) {
+	opts.DataDir = c.dataDir
+	opts.CurrentVersion = c.version
+	res, _, err := selfupgrade.PrepareUpgrade(ctx, opts)
+	return res, err
 }

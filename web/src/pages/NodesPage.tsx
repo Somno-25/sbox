@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowUpCircle,
   ArrowUpRight,
   Check,
   CheckCircle2,
@@ -20,6 +21,8 @@ import { getBasePath } from "@/lib/basePath";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatBytes, formatDateTime, formatSpeed } from "@/lib/format";
+import { formatVersionTag, normalizeVersion } from "@/lib/version";
+import { useAuth } from "@/contexts/AuthContext";
 import { useNode } from "@/contexts/NodeContext";
 import { useToast } from "@/components/ui/Toast";
 import {
@@ -34,6 +37,7 @@ import {
   Switch,
 } from "@/components/ui/primitives";
 import { TrafficHistoryPanel } from "@/components/TrafficHistoryPanel";
+import { PanelUpgradeModal } from "@/components/PanelUpgradeModal";
 import type { AppRoute } from "@/components/AppShell";
 import type {
   NodeUpgradeBatchItem,
@@ -52,11 +56,19 @@ interface NodesPageProps {
 }
 
 export function NodesPage({ onNavigate }: NodesPageProps) {
+  const { status } = useAuth();
   const { nodes, setActiveNodeId, refreshNodes, loading } = useNode();
   const toast = useToast();
 
   const [refreshing, setRefreshing] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [panelUpgradeOpen, setPanelUpgradeOpen] = useState(false);
+  const [upgradingAgentId, setUpgradingAgentId] = useState<number | null>(null);
+
+  const masterVersion = useMemo(() => {
+    const localNode = nodes.find((n) => n.is_local);
+    return normalizeVersion(status?.panel_version || localNode?.agent_version);
+  }, [status?.panel_version, nodes]);
 
   // Add remote node modal
   const [addOpen, setAddOpen] = useState(false);
@@ -272,6 +284,32 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     }
   };
 
+  const handleUpgradeAgent = async (node: NodeView) => {
+    setUpgradingAgentId(node.id);
+    try {
+      const res = await api.upgradeAgentNode(node.id);
+      if (res.success) {
+        toast.success(
+          `已触发 ${node.name} 原地升级`,
+          res.to_version
+            ? `升级至 ${formatVersionTag(res.to_version)}，Agent 正在平滑重启并回连主控`
+            : res.message,
+        );
+        window.setTimeout(() => void refreshNodes(), 3000);
+        window.setTimeout(() => void refreshNodes(), 6500);
+      } else {
+        toast.error(`节点 ${node.name} 升级失败`, res.message);
+      }
+    } catch (err) {
+      toast.error(
+        `节点 ${node.name} 升级失败`,
+        err instanceof ApiError ? err.message : undefined,
+      );
+    } finally {
+      setUpgradingAgentId(null);
+    }
+  };
+
   const handleBatchUpgrade = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!batchTag.trim()) {
@@ -373,6 +411,14 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
             >
               <Download className="h-3.5 w-3.5" />
               全集群升级 sing-box
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPanelUpgradeOpen(true)}
+            >
+              <ArrowUpCircle className="h-3.5 w-3.5 text-accent" />
+              面板升级
             </Button>
             <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
@@ -495,6 +541,22 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
 
                           {!node.is_local && (
                             <>
+                              {node.online &&
+                                masterVersion &&
+                                normalizeVersion(node.agent_version) !== masterVersion && (
+                                  <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    loading={upgradingAgentId === node.id}
+                                    disabled={upgradingAgentId !== null}
+                                    onClick={() => void handleUpgradeAgent(node)}
+                                    title={`当前 Agent ${formatVersionTag(node.agent_version) || "未知"}，点击原地升级至最新版本`}
+                                  >
+                                    <ArrowUpCircle className="h-3 w-3 text-accent" />
+                                    原地升级
+                                  </Button>
+                                )}
+
                               <Button
                                 variant="outline"
                                 size="xs"
@@ -1064,6 +1126,11 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
           )}
         </form>
       </Modal>
+      {/* Panel In-Place Self-Upgrade Modal */}
+      <PanelUpgradeModal
+        open={panelUpgradeOpen}
+        onClose={() => setPanelUpgradeOpen(false)}
+      />
     </div>
   );
 }

@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sbox-panel/sbox-panel/internal/cluster"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
 	"github.com/sbox-panel/sbox-panel/internal/model"
+	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
 	"github.com/sbox-panel/sbox-panel/internal/store"
 	"github.com/sbox-panel/sbox-panel/internal/telemetry"
 	"github.com/sbox-panel/sbox-panel/web"
@@ -374,6 +376,9 @@ func runServe(args []string) error {
 		}
 	}
 
+	var restartOnce sync.Once
+	restartCh := make(chan string, 1)
+
 	apiServer, err = api.NewServer(api.ServerConfig{
 		Store:        st,
 		Tokens:       auth.NewTokenManager(jwtSecret, auth.DefaultTokenTTL),
@@ -387,6 +392,14 @@ func runServe(args []string) error {
 		StartedAt:    time.Now().UTC(),
 		OnPanelCertChange: func() {
 			tlsHolder.HandleCertChange(httpsActive)
+		},
+		TriggerRestart: func(newExePath string) {
+			restartOnce.Do(func() {
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					restartCh <- newExePath
+				}()
+			})
 		},
 	})
 	if err != nil {
@@ -510,6 +523,20 @@ func runServe(args []string) error {
 		_ = httpServer.Shutdown(shutCtx)
 		clusterHub.Close()
 		_ = coreMgr.Stop()
+		return nil
+	case newExePath := <-restartCh:
+		log.Printf("sbox-panel in-place self-upgrade: shutting down gracefully before exec(%s)...", newExePath)
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = httpServer.Shutdown(shutCtx)
+		shutCancel()
+		apiServer.StopAutoSync()
+		clusterHub.Close()
+		hub.Stop()
+		_ = coreMgr.Stop()
+		_ = st.Close()
+		if execErr := selfupgrade.ReExecSelf(newExePath); execErr != nil {
+			return fmt.Errorf("in-place self-upgrade exec %s failed: %w", newExePath, execErr)
+		}
 		return nil
 	case err := <-errCh:
 		clusterHub.Close()

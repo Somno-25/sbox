@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  ArrowUpCircle,
   Check,
   Copy,
   KeyRound,
   Lock,
   Radar,
+  RefreshCw,
   Save,
   ShieldCheck,
   ShieldOff,
@@ -12,18 +14,38 @@ import {
 import { api, ApiError } from "@/lib/api";
 import { buildAppUrl, getBasePath, normalizeBasePath } from "@/lib/basePath";
 import { copyToClipboard } from "@/lib/clipboard";
+import {
+  formatVersionTag,
+  readCachedUpdateCheck,
+  writeCachedUpdateCheck,
+} from "@/lib/version";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNode } from "@/contexts/NodeContext";
 import { useToast } from "@/components/ui/Toast";
 import { Badge, Button, Field, Input, Panel, Select } from "@/components/ui/primitives";
 import { QrCode } from "@/components/QrCode";
 import { BackupRecoverySection } from "@/components/BackupRecoverySection";
-import type { CertificateItem, SettingsData, TOTPSetupResponse } from "@/types/api";
+import { PanelUpgradeModal } from "@/components/PanelUpgradeModal";
+import type {
+  CertificateItem,
+  PanelUpdateCheckResult,
+  PanelVersionInfo,
+  SettingsData,
+  TOTPSetupResponse,
+} from "@/types/api";
 
 export function SettingsPage() {
-  const { refresh: refreshAuth } = useAuth();
+  const { status, refresh: refreshAuth } = useAuth();
   const { refreshNodes } = useNode();
   const toast = useToast();
+
+  // Panel version & self-upgrade state
+  const [versionInfo, setVersionInfo] = useState<PanelVersionInfo | null>(null);
+  const [updateCheck, setUpdateCheck] = useState<PanelUpdateCheckResult | null>(() =>
+    readCachedUpdateCheck(),
+  );
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
 
   // Global settings form
   const [loading, setLoading] = useState(true);
@@ -57,12 +79,14 @@ export function SettingsPage() {
   const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
-      const [data, certRes] = await Promise.all([
+      const [data, certRes, verRes] = await Promise.all([
         api.getSettings(),
         api.listCertificates(1).catch(() => ({ certificates: [] })),
+        api.getPanelVersion().catch(() => null),
       ]);
       setSettings(data);
       setCertificates(Array.isArray(certRes.certificates) ? certRes.certificates : []);
+      if (verRes) setVersionInfo(verRes);
       setInstanceId(data.instance_id || "");
       setWebBasePath(data.web_base_path || "");
       setListenPort(data.listen_port ? String(data.listen_port) : "");
@@ -250,8 +274,99 @@ export function SettingsPage() {
     }
   };
 
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await api.checkPanelUpdate();
+      setUpdateCheck(res);
+      writeCachedUpdateCheck(res);
+      if (res.has_update) {
+        toast.info(
+          `发现新版本 ${formatVersionTag(res.latest_version)}`,
+          `当前版本 ${formatVersionTag(res.current_version)}，可点击「原地升级面板」平滑更新`,
+        );
+      } else {
+        toast.success("当前已是最新版本", formatVersionTag(res.current_version));
+      }
+    } catch (err) {
+      toast.error("检查更新失败", err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const currentPanelVersion =
+    versionInfo?.current_version || status?.panel_version || "dev";
+
   return (
     <div className="space-y-5">
+      {/* Panel Version & In-Place Self-Upgrade Card */}
+      <Panel
+        title="版本信息与原地升级"
+        description="支持直接从 GitHub Releases 校验 SHA-256 并平滑同 PID 升级主控与全部在线 Agent"
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              loading={checkingUpdate}
+              onClick={() => void handleCheckUpdate()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              检查更新
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => setUpgradeModalOpen(true)}
+            >
+              <ArrowUpCircle className="h-3.5 w-3.5" />
+              原地升级面板
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <div>
+              <span className="text-ink-muted">当前面板版本</span>
+              <div className="mt-0.5 flex items-center gap-2">
+                <span className="font-mono text-sm font-semibold text-ink">
+                  {formatVersionTag(currentPanelVersion)}
+                </span>
+                {updateCheck?.has_update ? (
+                  <Badge tone="accent" className="font-mono">
+                    ↑ {formatVersionTag(updateCheck.latest_version)} 可升级
+                  </Badge>
+                ) : updateCheck ? (
+                  <Badge tone="ok">已是最新</Badge>
+                ) : null}
+              </div>
+            </div>
+
+            <div>
+              <span className="text-ink-muted">运行平台 / 架构</span>
+              <div className="mt-0.5 font-mono text-sm text-ink">
+                {versionInfo ? `${versionInfo.os} / ${versionInfo.arch}` : "-"}
+              </div>
+            </div>
+
+            <div>
+              <span className="text-ink-muted">发布仓库</span>
+              <div className="mt-0.5 font-mono text-sm text-ink-secondary">
+                {versionInfo?.repo || "Yan-nian/sbox"}
+              </div>
+            </div>
+          </div>
+
+          {versionInfo && !versionInfo.can_self_upgrade && (
+            <Badge tone="warn">仅 Linux 支持原地自升级</Badge>
+          )}
+        </div>
+      </Panel>
+
       {/* Instance, Security Path & Network Settings */}
       <Panel
         title="实例标识与安全入口配置"
@@ -618,6 +733,13 @@ export function SettingsPage() {
 
       {/* Milestone 5: Local & Remote AES-256-GCM Backup & Disaster Recovery */}
       <BackupRecoverySection />
+
+      <PanelUpgradeModal
+        open={upgradeModalOpen}
+        onClose={() => setUpgradeModalOpen(false)}
+        initialCheck={updateCheck}
+        onCheckResult={(res) => setUpdateCheck(res)}
+      />
     </div>
   );
 }

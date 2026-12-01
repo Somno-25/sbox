@@ -30,7 +30,8 @@ CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 # Filesystem & kernel hardening. /var/lib/sbox-panel remains writable and
-# executable so sbox-panel can manage /var/lib/sbox-panel/bin/sing-box.
+# executable for managed /var/lib/sbox-panel/bin/sing-box; /usr/local/bin
+# remains writable for Web UI in-place self-upgrade.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
@@ -41,7 +42,7 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/var/lib/sbox-panel
+ReadWritePaths=/var/lib/sbox-panel /usr/local/bin
 
 StandardOutput=journal
 StandardError=journal

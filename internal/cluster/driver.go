@@ -19,6 +19,7 @@ import (
 
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
+	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
 	"github.com/sbox-panel/sbox-panel/internal/telemetry"
 )
 
@@ -341,6 +342,16 @@ func (d *LocalDriver) CheckLocalPort(ctx context.Context, network string, port i
 
 func (d *LocalDriver) ProbeExternalPort(ctx context.Context, req ExternalPortProbeRequest) (ExternalPortProbeResult, error) {
 	return ProbeExternalPort(ctx, req)
+}
+
+func (d *LocalDriver) UpgradePanel(ctx context.Context, opts selfupgrade.UpgradeOptions) (selfupgrade.UpgradeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opts.DataDir = d.dataDir
+	opts.CurrentVersion = d.panelVersion
+	res, _, err := selfupgrade.PrepareUpgrade(ctx, opts)
+	return res, err
 }
 
 // --- RemoteDriver (WebSocket RPC Multiplexer + Telemetry/Log Receiver) ---
@@ -748,6 +759,14 @@ func (r *RemoteDriver) ProbeExternalPort(ctx context.Context, req ExternalPortPr
 	var res ExternalPortProbeResult
 	if err := r.call(ctx, MethodNetProbeExternalPort, req, &res, timeout); err != nil {
 		return ExternalPortProbeResult{}, err
+	}
+	return res, nil
+}
+
+func (r *RemoteDriver) UpgradePanel(ctx context.Context, opts selfupgrade.UpgradeOptions) (selfupgrade.UpgradeResult, error) {
+	var res selfupgrade.UpgradeResult
+	if err := r.call(ctx, MethodPanelSelfUpgrade, opts, &res, longRPCTimeout); err != nil {
+		return selfupgrade.UpgradeResult{}, err
 	}
 	return res, nil
 }

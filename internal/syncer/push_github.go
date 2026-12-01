@@ -40,6 +40,7 @@ type PushTargetConfig struct {
 	// Sub-Store API
 	SubStoreURL  string `json:"sub_store_url,omitempty"`  // e.g. "https://sub.example.com/secret_prefix"
 	SubStoreName string `json:"sub_store_name,omitempty"` // default "sbox-<instance_id>"
+	SubStoreMode string `json:"sub_store_mode,omitempty"` // "" | "sub" | "file"
 	ProxyURL     string `json:"proxy_url,omitempty"`
 	APIBaseURL   string `json:"api_base_url,omitempty"` // optional override for httptest (default "https://api.github.com")
 }

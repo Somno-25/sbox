@@ -26,14 +26,14 @@ type subStoreListItem struct {
 }
 
 // normalizeSubStoreBaseURL trims trailing slashes and strips accidental trailing
-// `/api/subs`, `/api/sub`, or `/api` suffixes from a user-supplied Sub-Store URL.
+// `/api/subs`, `/api/sub`, `/api/files`, `/api/file`, or `/api` suffixes from a user-supplied Sub-Store URL.
 func normalizeSubStoreBaseURL(raw string) string {
 	base := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if base == "" {
 		return ""
 	}
 	lower := strings.ToLower(base)
-	for _, suffix := range []string{"/api/subs", "/api/sub", "/api"} {
+	for _, suffix := range []string{"/api/files", "/api/file", "/api/subs", "/api/sub", "/api"} {
 		if strings.HasSuffix(lower, suffix) {
 			base = strings.TrimRight(base[:len(base)-len(suffix)], "/")
 			break
@@ -61,7 +61,7 @@ func pushSubStore(ctx context.Context, cfg PushTargetConfig, content string, nod
 		name = "sbox-" + inst
 	}
 
-	// Sub-Store source: "local" expects plain URI/Clash/sing-box text rather than Base64-wrapped text.
+	// Sub-Store source: "local" expects plain URI/Clash/sing-box/Loon text rather than Base64-wrapped text.
 	plainContent := content
 	if strings.EqualFold(strings.TrimSpace(cfg.Format), "base64") {
 		plainContent = decodeTextIfBase64(content)
@@ -73,20 +73,47 @@ func pushSubStore(ctx context.Context, cfg PushTargetConfig, content string, nod
 	}
 
 	escapedName := url.PathEscape(name)
-	subsURL := fmt.Sprintf("%s/api/subs", baseURL)
-	singleSubURL := fmt.Sprintf("%s/api/sub/%s", baseURL, escapedName)
+	isFileMode := strings.EqualFold(strings.TrimSpace(cfg.SubStoreMode), "file")
 
-	// Step 1: Probe existence via GET /api/subs (real Sub-Store throws HTTP 500 on GET /api/sub/{missing}).
-	listStatus, listBody, listErr := doSubStoreRequest(ctx, client, http.MethodGet, subsURL, nil)
+	var (
+		listURL      string
+		singleURL    string
+		listAction   string
+		createAction string
+		updateAction string
+		remoteURL    string
+		kindLabel    string
+	)
+	if isFileMode {
+		listURL = fmt.Sprintf("%s/api/files", baseURL)
+		singleURL = fmt.Sprintf("%s/api/file/%s", baseURL, escapedName)
+		listAction = "list sub-store files"
+		createAction = "create sub-store file"
+		updateAction = "update sub-store file"
+		remoteURL = fmt.Sprintf("%s/api/file/%s", baseURL, escapedName)
+		kindLabel = "file"
+	} else {
+		listURL = fmt.Sprintf("%s/api/subs", baseURL)
+		singleURL = fmt.Sprintf("%s/api/sub/%s", baseURL, escapedName)
+		listAction = "list sub-store subscriptions"
+		createAction = "create sub-store subscription"
+		updateAction = "update sub-store subscription"
+		remoteURL = fmt.Sprintf("%s/download/%s", baseURL, escapedName)
+		kindLabel = "subscription"
+	}
+
+	// Step 1: Probe existence via GET /api/files or GET /api/subs
+	// (real Sub-Store throws HTTP 500 on GET /api/sub/{missing} or GET /api/file/{missing}).
+	listStatus, listBody, listErr := doSubStoreRequest(ctx, client, http.MethodGet, listURL, nil)
 	if listErr != nil {
-		return PushResult{Success: false, HTTPStatus: listStatus, NodeCount: nodeCount, Message: fmt.Sprintf("list sub-store subscriptions: %v", listErr)}
+		return PushResult{Success: false, HTTPStatus: listStatus, NodeCount: nodeCount, Message: fmt.Sprintf("%s: %v", listAction, listErr)}
 	}
 	if listStatus < 200 || listStatus >= 300 {
 		return PushResult{
 			Success:    false,
 			HTTPStatus: listStatus,
 			NodeCount:  nodeCount,
-			Message:    formatSubStoreError("list sub-store subscriptions", listStatus, listBody),
+			Message:    formatSubStoreError(listAction, listStatus, listBody),
 		}
 	}
 
@@ -96,24 +123,33 @@ func pushSubStore(ctx context.Context, cfg PushTargetConfig, content string, nod
 			Success:    false,
 			HTTPStatus: listStatus,
 			NodeCount:  nodeCount,
-			Message:    formatSubStoreError("list sub-store subscriptions", listStatus, listBody),
+			Message:    formatSubStoreError(listAction, listStatus, listBody),
 		}
 	}
 
-	// Step 2: PATCH existing subscription with minimal payload (preserving displayName/icon/tag/process)
-	// or POST new subscription with full defaults.
+	// Step 2: PATCH existing item with minimal payload (preserving displayName/icon/tag/process)
+	// or POST new item with full defaults.
 	var payload map[string]any
 	method := http.MethodPost
-	targetURL := subsURL
-	action := "create sub-store subscription"
+	targetURL := listURL
+	action := createAction
 	if exists {
 		method = http.MethodPatch
-		targetURL = singleSubURL
-		action = "update sub-store subscription"
+		targetURL = singleURL
+		action = updateAction
 		payload = map[string]any{
 			"name":    name,
 			"source":  "local",
 			"content": plainContent,
+		}
+	} else if isFileMode {
+		payload = map[string]any{
+			"name":        name,
+			"displayName": name,
+			"type":        "file",
+			"source":      "local",
+			"content":     plainContent,
+			"process":     []any{},
 		}
 	} else {
 		payload = map[string]any{
@@ -157,7 +193,6 @@ func pushSubStore(ctx context.Context, cfg PushTargetConfig, content string, nod
 		}
 	}
 
-	remoteURL := fmt.Sprintf("%s/download/%s", baseURL, escapedName)
 	verb := "created"
 	if exists {
 		verb = "updated"
@@ -167,7 +202,7 @@ func pushSubStore(ctx context.Context, cfg PushTargetConfig, content string, nod
 		HTTPStatus: writeStatus,
 		RemoteURL:  remoteURL,
 		NodeCount:  nodeCount,
-		Message:    fmt.Sprintf("%s Sub-Store subscription %q (%d nodes)", verb, name, nodeCount),
+		Message:    fmt.Sprintf("%s Sub-Store %s %q (%d nodes)", verb, kindLabel, name, nodeCount),
 	}
 }
 

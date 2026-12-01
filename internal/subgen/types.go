@@ -55,10 +55,11 @@ type MemberCred struct {
 
 // RenderInput aggregates cluster nodes, inbounds, and target member for subscription rendering.
 type RenderInput struct {
-	InstanceID string         `json:"instance_id"`
-	Member     MemberCred     `json:"member"`
-	Nodes      []NodeEndpoint `json:"nodes"`
-	Inbounds   []InboundEntry `json:"inbounds"`
+	InstanceID string              `json:"instance_id"`
+	Member     MemberCred          `json:"member"`
+	Nodes      []NodeEndpoint      `json:"nodes"`
+	Inbounds   []InboundEntry      `json:"inbounds"`
+	Rules      *ProfileRulesConfig `json:"rules,omitempty"`
 }
 
 // RenderedNode represents a single rendered client proxy entry.
@@ -72,7 +73,7 @@ type RenderedNode struct {
 
 // RenderOutput is the complete formatted subscription response.
 type RenderOutput struct {
-	Format      string         `json:"format"`       // "uri" | "base64" | "singbox" | "clash"
+	Format      string         `json:"format"`       // "uri" | "base64" | "singbox" | "clash" | "loon"
 	ContentType string         `json:"content_type"` // "text/plain; charset=utf-8" | "application/json; charset=utf-8" | "application/yaml; charset=utf-8"
 	Filename    string         `json:"filename"`
 	Content     string         `json:"content"`
@@ -271,7 +272,7 @@ func Render(in RenderInput, format string) (*RenderOutput, error) {
 		out.Filename = baseName + ".txt"
 		out.Content = base64.StdEncoding.EncodeToString([]byte(strings.Join(uriLines, "\n")))
 	case "singbox":
-		content, err := renderSingbox(expanded)
+		content, err := renderSingbox(expanded, in.Rules)
 		if err != nil {
 			return nil, err
 		}
@@ -279,13 +280,17 @@ func Render(in RenderInput, format string) (*RenderOutput, error) {
 		out.Filename = baseName + ".json"
 		out.Content = content
 	case "clash":
-		content, err := renderClash(expanded)
+		content, err := renderClash(expanded, in.Rules)
 		if err != nil {
 			return nil, err
 		}
 		out.ContentType = "application/yaml; charset=utf-8"
 		out.Filename = baseName + ".yaml"
 		out.Content = content
+	case "loon":
+		out.ContentType = "text/plain; charset=utf-8"
+		out.Filename = baseName + "-loon.conf"
+		out.Content = renderLoonProfile(expanded, in.Rules)
 	}
 
 	return out, nil
@@ -302,6 +307,8 @@ func normalizeFormat(format string) (string, error) {
 		return "singbox", nil
 	case "clash", "mihomo":
 		return "clash", nil
+	case "loon", "conf":
+		return "loon", nil
 	default:
 		return "", fmt.Errorf("subgen: unsupported format %q", format)
 	}

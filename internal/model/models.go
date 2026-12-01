@@ -3,6 +3,8 @@ package model
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/sbox-panel/sbox-panel/internal/subgen"
 )
 
 // Setting keys stored in the SQLite `settings` table.
@@ -251,27 +253,31 @@ type RouteRule struct {
 
 // SyncTargetConfig holds full persisted push configuration for a sync target (including secret token).
 type SyncTargetConfig struct {
-	Token        string `json:"token,omitempty"`
-	GistID       string `json:"gist_id,omitempty"`
-	Repo         string `json:"repo,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	FilePath     string `json:"file_path,omitempty"`
-	SubStoreURL  string `json:"sub_store_url,omitempty"`
-	SubStoreName string `json:"sub_store_name,omitempty"`
-	ProxyURL     string `json:"proxy_url,omitempty"`
-	APIBaseURL   string `json:"api_base_url,omitempty"`
+	Token        string                     `json:"token,omitempty"`
+	GistID       string                     `json:"gist_id,omitempty"`
+	Repo         string                     `json:"repo,omitempty"`
+	Branch       string                     `json:"branch,omitempty"`
+	FilePath     string                     `json:"file_path,omitempty"`
+	SubStoreURL  string                     `json:"sub_store_url,omitempty"`
+	SubStoreName string                     `json:"sub_store_name,omitempty"`
+	SubStoreMode string                     `json:"sub_store_mode,omitempty"` // "" | "sub" | "file"
+	ProfileRules *subgen.ProfileRulesConfig `json:"profile_rules,omitempty"`
+	ProxyURL     string                     `json:"proxy_url,omitempty"`
+	APIBaseURL   string                     `json:"api_base_url,omitempty"`
 }
 
 // SyncTargetPublicConfig is the API-safe configuration view with secret token omitted.
 type SyncTargetPublicConfig struct {
-	GistID       string `json:"gist_id,omitempty"`
-	Repo         string `json:"repo,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	FilePath     string `json:"file_path,omitempty"`
-	SubStoreURL  string `json:"sub_store_url,omitempty"`
-	SubStoreName string `json:"sub_store_name,omitempty"`
-	ProxyURL     string `json:"proxy_url,omitempty"`
-	APIBaseURL   string `json:"api_base_url,omitempty"`
+	GistID       string                     `json:"gist_id,omitempty"`
+	Repo         string                     `json:"repo,omitempty"`
+	Branch       string                     `json:"branch,omitempty"`
+	FilePath     string                     `json:"file_path,omitempty"`
+	SubStoreURL  string                     `json:"sub_store_url,omitempty"`
+	SubStoreName string                     `json:"sub_store_name,omitempty"`
+	SubStoreMode string                     `json:"sub_store_mode,omitempty"`
+	ProfileRules *subgen.ProfileRulesConfig `json:"profile_rules,omitempty"`
+	ProxyURL     string                     `json:"proxy_url,omitempty"`
+	APIBaseURL   string                     `json:"api_base_url,omitempty"`
 }
 
 // SyncTarget represents an outbound push destination (GitHub Gist, GitHub Repo, or Sub-Store).
@@ -333,6 +339,8 @@ func (t SyncTarget) ToView() SyncTargetView {
 			FilePath:     t.Config.FilePath,
 			SubStoreURL:  t.Config.SubStoreURL,
 			SubStoreName: t.Config.SubStoreName,
+			SubStoreMode: t.Config.SubStoreMode,
+			ProfileRules: t.Config.ProfileRules,
 			ProxyURL:     t.Config.ProxyURL,
 			APIBaseURL:   t.Config.APIBaseURL,
 		},

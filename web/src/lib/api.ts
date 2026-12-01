@@ -66,6 +66,8 @@ import type {
   SubFormat,
   SubscriptionPreviewResponse,
   SyncHistoryResponse,
+  SyncProfilePreviewRequest,
+  SyncProfilePreviewResponse,
   SyncPushAllResponse,
   SyncPushResponse,
   SyncTargetItem,
@@ -682,6 +684,12 @@ export const api = {
 
   listSyncHistory: (limit = 50) =>
     request<SyncHistoryResponse>(`/sync-targets/history?limit=${limit}`),
+
+  previewSyncProfile: (payload: SyncProfilePreviewRequest) =>
+    request<SyncProfilePreviewResponse>("/sync-targets/preview-profile", {
+      method: "POST",
+      body: payload,
+    }),
 
   // Milestone 5: Local & Remote AES-256-GCM Encrypted Backup & Restore
   exportBackup: async (passphrase?: string): Promise<{ blob: Blob; filename: string }> => {

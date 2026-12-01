@@ -9,14 +9,15 @@ import (
 )
 
 type clashConfig struct {
-	MixedPort   int                `yaml:"mixed-port"`
-	AllowLan    bool               `yaml:"allow-lan"`
-	Mode        string             `yaml:"mode"`
-	LogLevel    string             `yaml:"log-level"`
-	IPv6        bool               `yaml:"ipv6"`
-	Proxies     []map[string]any   `yaml:"proxies"`
-	ProxyGroups []clashProxyGroup  `yaml:"proxy-groups"`
-	Rules       []string           `yaml:"rules"`
+	MixedPort     int                          `yaml:"mixed-port"`
+	AllowLan      bool                         `yaml:"allow-lan"`
+	Mode          string                       `yaml:"mode"`
+	LogLevel      string                       `yaml:"log-level"`
+	IPv6          bool                         `yaml:"ipv6"`
+	Proxies       []map[string]any             `yaml:"proxies"`
+	ProxyGroups   []clashProxyGroup            `yaml:"proxy-groups"`
+	RuleProviders map[string]clashRuleProvider `yaml:"rule-providers,omitempty"`
+	Rules         []string                     `yaml:"rules"`
 }
 
 type clashProxyGroup struct {
@@ -28,9 +29,18 @@ type clashProxyGroup struct {
 	Tolerance int      `yaml:"tolerance,omitempty"`
 }
 
-func renderClash(nodes []resolvedNode) (string, error) {
+type clashRuleProvider struct {
+	Type     string `yaml:"type"`
+	Behavior string `yaml:"behavior"`
+	URL      string `yaml:"url"`
+	Path     string `yaml:"path"`
+	Interval int    `yaml:"interval"`
+}
+
+func renderClash(nodes []resolvedNode, rules *ProfileRulesConfig) (string, error) {
 	proxies := make([]map[string]any, 0, len(nodes))
 	proxyNames := make([]string, 0, len(nodes))
+	validNodes := make([]resolvedNode, 0, len(nodes))
 
 	for _, rn := range nodes {
 		p := buildClashProxy(rn)
@@ -39,51 +49,233 @@ func renderClash(nodes []resolvedNode) (string, error) {
 		}
 		proxies = append(proxies, p)
 		proxyNames = append(proxyNames, rn.Name)
+		validNodes = append(validNodes, rn)
+	}
+
+	// Custom template injection when rules.CustomTemplate is provided.
+	if rules != nil && strings.TrimSpace(rules.CustomTemplate) != "" {
+		proxiesYAML := ""
+		if len(proxies) > 0 {
+			var pbuf bytes.Buffer
+			penc := yaml.NewEncoder(&pbuf)
+			penc.SetIndent(2)
+			if err := penc.Encode(proxies); err != nil {
+				return "", fmt.Errorf("subgen: marshal clash template proxies: %w", err)
+			}
+			_ = penc.Close()
+			proxiesYAML = strings.TrimSuffix(pbuf.String(), "\n")
+		}
+		return applyCustomTemplate(rules.CustomTemplate, proxiesYAML, strings.Join(proxyNames, ", ")), nil
+	}
+
+	// Legacy backward-compatible Clash YAML when rules == nil.
+	if rules == nil {
+		var selectProxies []string
+		var autoProxies []string
+		if len(proxyNames) > 0 {
+			selectProxies = make([]string, 0, len(proxyNames)+2)
+			selectProxies = append(selectProxies, "♻️ 自动选择")
+			selectProxies = append(selectProxies, proxyNames...)
+			selectProxies = append(selectProxies, "DIRECT")
+
+			autoProxies = append([]string(nil), proxyNames...)
+		} else {
+			selectProxies = []string{"DIRECT"}
+			autoProxies = []string{"DIRECT"}
+		}
+
+		cfg := clashConfig{
+			MixedPort: 7890,
+			AllowLan:  false,
+			Mode:      "rule",
+			LogLevel:  "info",
+			IPv6:      true,
+			Proxies:   proxies,
+			ProxyGroups: []clashProxyGroup{
+				{
+					Name:    "🚀 节点选择",
+					Type:    "select",
+					Proxies: selectProxies,
+				},
+				{
+					Name:      "♻️ 自动选择",
+					Type:      "url-test",
+					Proxies:   autoProxies,
+					URL:       urlTestEndpoint,
+					Interval:  300,
+					Tolerance: 50,
+				},
+			},
+			Rules: []string{
+				"GEOIP,LAN,DIRECT,no-resolve",
+				"GEOIP,CN,DIRECT,no-resolve",
+				"MATCH,🚀 节点选择",
+			},
+		}
+		return marshalClashYAML(cfg)
+	}
+
+	// Full Clash Mihomo profile with visual rule presets, per-VPS url-test groups, and rule-providers.
+	var vpsGroups []vpsGroup
+	var vpsGroupNames []string
+	if rules.EnableGroupByNode && len(validNodes) > 0 {
+		vpsGroups = buildVPSGroups(validNodes, func(rn resolvedNode) string { return rn.Name }, "🖥 ", nil)
+		for _, g := range vpsGroups {
+			vpsGroupNames = append(vpsGroupNames, g.GroupName)
+		}
 	}
 
 	var selectProxies []string
 	var autoProxies []string
 	if len(proxyNames) > 0 {
-		selectProxies = make([]string, 0, len(proxyNames)+2)
+		selectProxies = make([]string, 0, len(proxyNames)+len(vpsGroupNames)+2)
 		selectProxies = append(selectProxies, "♻️ 自动选择")
+		selectProxies = append(selectProxies, vpsGroupNames...)
 		selectProxies = append(selectProxies, proxyNames...)
 		selectProxies = append(selectProxies, "DIRECT")
-
 		autoProxies = append([]string(nil), proxyNames...)
 	} else {
 		selectProxies = []string{"DIRECT"}
 		autoProxies = []string{"DIRECT"}
 	}
 
-	cfg := clashConfig{
-		MixedPort: 7890,
-		AllowLan:  false,
-		Mode:      "rule",
-		LogLevel:  "info",
-		IPv6:      true,
-		Proxies:   proxies,
-		ProxyGroups: []clashProxyGroup{
-			{
-				Name:    "🚀 节点选择",
-				Type:    "select",
-				Proxies: selectProxies,
-			},
-			{
-				Name:      "♻️ 自动选择",
-				Type:      "url-test",
-				Proxies:   autoProxies,
-				URL:       urlTestEndpoint,
-				Interval:  300,
-				Tolerance: 50,
-			},
+	groups := []clashProxyGroup{
+		{
+			Name:    "🚀 节点选择",
+			Type:    "select",
+			Proxies: selectProxies,
 		},
-		Rules: []string{
-			"GEOIP,LAN,DIRECT,no-resolve",
-			"GEOIP,CN,DIRECT,no-resolve",
-			"MATCH,🚀 节点选择",
+		{
+			Name:      "♻️ 自动选择",
+			Type:      "url-test",
+			Proxies:   autoProxies,
+			URL:       urlTestEndpoint,
+			Interval:  300,
+			Tolerance: 50,
 		},
 	}
 
+	for _, g := range vpsGroups {
+		groups = append(groups, clashProxyGroup{
+			Name:      g.GroupName,
+			Type:      "url-test",
+			Proxies:   g.Members,
+			URL:       urlTestEndpoint,
+			Interval:  300,
+			Tolerance: 50,
+		})
+	}
+
+	buildServiceProxies := func(directFirst bool) []string {
+		out := make([]string, 0, len(proxyNames)+len(vpsGroupNames)+3)
+		if directFirst {
+			out = append(out, "DIRECT")
+		}
+		out = append(out, "🚀 节点选择")
+		if len(proxyNames) > 0 {
+			out = append(out, "♻️ 自动选择")
+			out = append(out, vpsGroupNames...)
+			out = append(out, proxyNames...)
+		}
+		if !directFirst {
+			out = append(out, "DIRECT")
+		}
+		return out
+	}
+
+	if rules.EnableAI {
+		groups = append(groups, clashProxyGroup{Name: "🤖 AI 服务", Type: "select", Proxies: buildServiceProxies(false)})
+	}
+	if rules.EnableStreaming {
+		groups = append(groups, clashProxyGroup{Name: "🎬 流媒体", Type: "select", Proxies: buildServiceProxies(false)})
+	}
+	if rules.EnableTelegram {
+		groups = append(groups, clashProxyGroup{Name: "💬 Telegram", Type: "select", Proxies: buildServiceProxies(false)})
+	}
+	if rules.EnableApple {
+		groups = append(groups, clashProxyGroup{Name: "🍎 Apple", Type: "select", Proxies: buildServiceProxies(true)})
+	}
+
+	providers := make(map[string]clashRuleProvider)
+	addProvider := func(key, relPath string) {
+		providers[key] = clashRuleProvider{
+			Type:     "http",
+			Behavior: "classical",
+			URL:      clashRuleBase + "/" + relPath,
+			Path:     "./ruleset/" + key + ".yaml",
+			Interval: 86400,
+		}
+	}
+
+	ruleLines := make([]string, 0, 24)
+	ruleLines = append(ruleLines, parseCustomRuleLines(rules.CustomRules)...)
+
+	if rules.EnableAdBlock {
+		addProvider("adblock", "AdvertisingLite/AdvertisingLite.yaml")
+		ruleLines = append(ruleLines, "RULE-SET,adblock,REJECT")
+	}
+	if rules.EnableAI {
+		addProvider("openai", "OpenAI/OpenAI.yaml")
+		addProvider("claude", "Claude/Claude.yaml")
+		addProvider("gemini", "Gemini/Gemini.yaml")
+		ruleLines = append(ruleLines,
+			"RULE-SET,openai,🤖 AI 服务",
+			"RULE-SET,claude,🤖 AI 服务",
+			"RULE-SET,gemini,🤖 AI 服务",
+		)
+	}
+	if rules.EnableStreaming {
+		addProvider("youtube", "YouTube/YouTube.yaml")
+		addProvider("netflix", "Netflix/Netflix.yaml")
+		addProvider("disney", "Disney/Disney.yaml")
+		ruleLines = append(ruleLines,
+			"RULE-SET,youtube,🎬 流媒体",
+			"RULE-SET,netflix,🎬 流媒体",
+			"RULE-SET,disney,🎬 流媒体",
+		)
+	}
+	if rules.EnableTelegram {
+		addProvider("telegram", "Telegram/Telegram.yaml")
+		ruleLines = append(ruleLines, "RULE-SET,telegram,💬 Telegram")
+	}
+	if rules.EnableApple {
+		addProvider("apple", "Apple/Apple.yaml")
+		ruleLines = append(ruleLines, "RULE-SET,apple,🍎 Apple")
+	}
+	if rules.EnableCNDirect {
+		addProvider("lan", "Lan/Lan.yaml")
+		addProvider("china_max", "ChinaMax/ChinaMax.yaml")
+		ruleLines = append(ruleLines,
+			"RULE-SET,lan,DIRECT",
+			"GEOIP,LAN,DIRECT,no-resolve",
+			"RULE-SET,china_max,DIRECT",
+			"GEOIP,CN,DIRECT,no-resolve",
+		)
+	} else {
+		ruleLines = append(ruleLines, "GEOIP,LAN,DIRECT,no-resolve")
+	}
+
+	if normalizeFinalPolicy(rules.FinalPolicy) == "direct" {
+		ruleLines = append(ruleLines, "MATCH,DIRECT")
+	} else {
+		ruleLines = append(ruleLines, "MATCH,🚀 节点选择")
+	}
+
+	cfg := clashConfig{
+		MixedPort:     7890,
+		AllowLan:      false,
+		Mode:          "rule",
+		LogLevel:      "info",
+		IPv6:          true,
+		Proxies:       proxies,
+		ProxyGroups:   groups,
+		RuleProviders: providers,
+		Rules:         ruleLines,
+	}
+	return marshalClashYAML(cfg)
+}
+
+func marshalClashYAML(cfg clashConfig) (string, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)

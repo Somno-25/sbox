@@ -32,6 +32,8 @@ func normalizeSubFormat(raw string, allowAuto bool) (string, bool) {
 		return "singbox", true
 	case "clash", "mihomo", "yaml":
 		return "clash", true
+	case "loon", "conf":
+		return "loon", true
 	default:
 		return "", false
 	}
@@ -82,6 +84,10 @@ func extractNonLoopbackHost(r *http.Request) string {
 }
 
 func (s *Server) renderMemberSubscription(ctx context.Context, member *model.Member, format, fallbackLocalHost string) (*subgen.RenderOutput, error) {
+	return s.renderMemberSubscriptionWithRules(ctx, member, format, fallbackLocalHost, nil)
+}
+
+func (s *Server) renderMemberSubscriptionWithRules(ctx context.Context, member *model.Member, format, fallbackLocalHost string, rules *subgen.ProfileRulesConfig) (*subgen.RenderOutput, error) {
 	ps, _ := s.store.GetPanelSettings(ctx)
 	instanceID := strings.TrimSpace(ps.InstanceID)
 	if instanceID == "" {
@@ -185,6 +191,7 @@ func (s *Server) renderMemberSubscription(ctx context.Context, member *model.Mem
 		},
 		Nodes:    subNodes,
 		Inbounds: subInbounds,
+		Rules:    rules,
 	}, format)
 	if err != nil {
 		return nil, err
@@ -213,7 +220,7 @@ func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request
 	rawFmt := r.URL.Query().Get("format")
 	format, ok := normalizeSubFormat(rawFmt, true)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "unsupported format: use auto, base64, uri, singbox, or clash")
+		writeError(w, http.StatusBadRequest, "unsupported format: use auto, base64, uri, singbox, clash, or loon")
 		return
 	}
 	if format == "auto" {
@@ -278,7 +285,7 @@ func (s *Server) handleSubscriptionPreview(w http.ResponseWriter, r *http.Reques
 	} else {
 		norm, ok := normalizeSubFormat(rawFmt, false)
 		if !ok {
-			writeError(w, http.StatusBadRequest, "unsupported format: use base64, uri, singbox, or clash")
+			writeError(w, http.StatusBadRequest, "unsupported format: use base64, uri, singbox, clash, or loon")
 			return
 		}
 		renderFmt = norm

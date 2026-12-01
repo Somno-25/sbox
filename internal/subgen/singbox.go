@@ -13,15 +13,20 @@ const (
 	urlTestEndpoint     = "https://www.gstatic.com/generate_204"
 )
 
-func renderSingbox(nodes []resolvedNode) (string, error) {
+func renderSingbox(nodes []resolvedNode, rules *ProfileRulesConfig) (string, error) {
 	proxyTags := make([]string, 0, len(nodes))
+	validNodes := make([]resolvedNode, 0, len(nodes))
 	renderedOutbounds := make([]any, 0, len(nodes)+4)
 
 	// Reserve tag names to guarantee helper shadowtls outbound tags never collide.
 	usedTags := map[string]struct{}{
-		"proxy":  {},
-		"auto":   {},
-		"direct": {},
+		"proxy":    {},
+		"auto":     {},
+		"direct":   {},
+		"🤖 AI 服务": {},
+		"🎬 流媒体":   {},
+		"💬 Telegram": {},
+		"🍎 Apple":  {},
 	}
 	for _, rn := range nodes {
 		usedTags[rn.Name] = struct{}{}
@@ -47,15 +52,168 @@ func renderSingbox(nodes []resolvedNode) (string, error) {
 			continue
 		}
 		proxyTags = append(proxyTags, rn.Name)
+		validNodes = append(validNodes, rn)
 		for _, ob := range obs {
 			renderedOutbounds = append(renderedOutbounds, ob)
 		}
 	}
 
-	outbounds := make([]any, 0, len(renderedOutbounds)+3)
+	// Custom template injection when rules.CustomTemplate is provided.
+	if rules != nil && strings.TrimSpace(rules.CustomTemplate) != "" {
+		jsonItems := make([]string, 0, len(renderedOutbounds))
+		for _, ob := range renderedOutbounds {
+			var b bytes.Buffer
+			e := json.NewEncoder(&b)
+			e.SetEscapeHTML(false)
+			e.SetIndent("", "  ")
+			if err := e.Encode(ob); err != nil {
+				return "", fmt.Errorf("subgen: marshal sing-box template outbound: %w", err)
+			}
+			jsonItems = append(jsonItems, strings.TrimSuffix(b.String(), "\n"))
+		}
+		return applyCustomTemplate(rules.CustomTemplate, strings.Join(jsonItems, ",\n"), strings.Join(proxyTags, ", ")), nil
+	}
+
+	// Legacy backward-compatible sing-box 1.12+ JSON when rules == nil.
+	if rules == nil {
+		outbounds := make([]any, 0, len(renderedOutbounds)+3)
+		if len(proxyTags) > 0 {
+			selectorMembers := make([]string, 0, len(proxyTags)+2)
+			selectorMembers = append(selectorMembers, "auto")
+			selectorMembers = append(selectorMembers, proxyTags...)
+			selectorMembers = append(selectorMembers, "direct")
+
+			outbounds = append(outbounds, map[string]any{
+				"type":      "selector",
+				"tag":       "proxy",
+				"outbounds": selectorMembers,
+				"default":   "auto",
+			})
+			outbounds = append(outbounds, map[string]any{
+				"type":      "urltest",
+				"tag":       "auto",
+				"outbounds": proxyTags,
+				"url":       urlTestEndpoint,
+				"interval":  "5m",
+				"tolerance": 50,
+			})
+		} else {
+			outbounds = append(outbounds, map[string]any{
+				"type":      "selector",
+				"tag":       "proxy",
+				"outbounds": []string{"direct"},
+				"default":   "direct",
+			})
+		}
+
+		outbounds = append(outbounds, renderedOutbounds...)
+		outbounds = append(outbounds, map[string]any{
+			"type": "direct",
+			"tag":  "direct",
+		})
+
+		doc := map[string]any{
+			"log": map[string]any{
+				"level":     "info",
+				"timestamp": true,
+			},
+			"dns": map[string]any{
+				"servers": []any{
+					map[string]any{
+						"tag":    "dns-remote",
+						"type":   "https",
+						"server": "1.1.1.1",
+						"detour": "proxy",
+					},
+					map[string]any{
+						"tag":    "dns-direct",
+						"type":   "https",
+						"server": "223.5.5.5",
+					},
+					map[string]any{
+						"tag":  "dns-local",
+						"type": "local",
+					},
+				},
+				"rules": []any{
+					map[string]any{
+						"rule_set": "geosite-cn",
+						"server":   "dns-direct",
+					},
+				},
+				"final": "dns-remote",
+			},
+			"inbounds": []any{
+				map[string]any{
+					"type":        "mixed",
+					"tag":         "mixed-in",
+					"listen":      "127.0.0.1",
+					"listen_port": 7890,
+				},
+			},
+			"outbounds": outbounds,
+			"route": map[string]any{
+				"rules": []any{
+					map[string]any{
+						"action": "sniff",
+					},
+					map[string]any{
+						"protocol": "dns",
+						"action":   "hijack-dns",
+					},
+					map[string]any{
+						"ip_is_private": true,
+						"outbound":      "direct",
+					},
+					map[string]any{
+						"rule_set": []string{"geosite-cn", "geoip-cn"},
+						"outbound": "direct",
+					},
+				},
+				"rule_set": []any{
+					map[string]any{
+						"tag":             "geosite-cn",
+						"type":            "remote",
+						"format":          "binary",
+						"url":             geositeCNRuleSetURL,
+						"download_detour": "proxy",
+					},
+					map[string]any{
+						"tag":             "geoip-cn",
+						"type":            "remote",
+						"format":          "binary",
+						"url":             geoipCNRuleSetURL,
+						"download_detour": "proxy",
+					},
+				},
+				"final":                   "proxy",
+				"auto_detect_interface":   true,
+				"default_domain_resolver": "dns-direct",
+			},
+			"experimental": map[string]any{
+				"cache_file": map[string]any{
+					"enabled": true,
+				},
+			},
+		}
+		return marshalSingboxJSON(doc)
+	}
+
+	// Full sing-box 1.12+ client profile with visual rule presets, per-VPS urltest groups, and SagerNet .srs rule_sets.
+	var vpsGroups []vpsGroup
+	var vpsGroupNames []string
+	if rules.EnableGroupByNode && len(validNodes) > 0 {
+		vpsGroups = buildVPSGroups(validNodes, func(rn resolvedNode) string { return rn.Name }, "🖥 ", nil)
+		for _, g := range vpsGroups {
+			vpsGroupNames = append(vpsGroupNames, g.GroupName)
+		}
+	}
+
+	outbounds := make([]any, 0, len(renderedOutbounds)+len(vpsGroups)+8)
 	if len(proxyTags) > 0 {
-		selectorMembers := make([]string, 0, len(proxyTags)+2)
+		selectorMembers := make([]string, 0, len(proxyTags)+len(vpsGroupNames)+2)
 		selectorMembers = append(selectorMembers, "auto")
+		selectorMembers = append(selectorMembers, vpsGroupNames...)
 		selectorMembers = append(selectorMembers, proxyTags...)
 		selectorMembers = append(selectorMembers, "direct")
 
@@ -82,11 +240,148 @@ func renderSingbox(nodes []resolvedNode) (string, error) {
 		})
 	}
 
+	for _, g := range vpsGroups {
+		outbounds = append(outbounds, map[string]any{
+			"type":      "urltest",
+			"tag":       g.GroupName,
+			"outbounds": g.Members,
+			"url":       urlTestEndpoint,
+			"interval":  "5m",
+			"tolerance": 50,
+		})
+	}
+
+	buildServiceGroup := func(tag string, directFirst bool) map[string]any {
+		members := make([]string, 0, len(proxyTags)+len(vpsGroupNames)+3)
+		if directFirst {
+			members = append(members, "direct")
+		}
+		members = append(members, "proxy")
+		if len(proxyTags) > 0 {
+			members = append(members, "auto")
+			members = append(members, vpsGroupNames...)
+			members = append(members, proxyTags...)
+		}
+		if !directFirst {
+			members = append(members, "direct")
+		}
+		def := "proxy"
+		if directFirst {
+			def = "direct"
+		}
+		return map[string]any{
+			"type":      "selector",
+			"tag":       tag,
+			"outbounds": members,
+			"default":   def,
+		}
+	}
+
+	if rules.EnableAI {
+		outbounds = append(outbounds, buildServiceGroup("🤖 AI 服务", false))
+	}
+	if rules.EnableStreaming {
+		outbounds = append(outbounds, buildServiceGroup("🎬 流媒体", false))
+	}
+	if rules.EnableTelegram {
+		outbounds = append(outbounds, buildServiceGroup("💬 Telegram", false))
+	}
+	if rules.EnableApple {
+		outbounds = append(outbounds, buildServiceGroup("🍎 Apple", true))
+	}
+
 	outbounds = append(outbounds, renderedOutbounds...)
 	outbounds = append(outbounds, map[string]any{
 		"type": "direct",
 		"tag":  "direct",
 	})
+
+	routeRules := []any{
+		map[string]any{"action": "sniff"},
+		map[string]any{"protocol": "dns", "action": "hijack-dns"},
+	}
+
+	// Map user CustomRules lines (DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD, IP-CIDR) with highest priority.
+	for _, line := range parseCustomRuleLines(rules.CustomRules) {
+		if mapped := mapCustomRuleToSingbox(line); mapped != nil {
+			routeRules = append(routeRules, mapped)
+		}
+	}
+
+	routeRules = append(routeRules, map[string]any{
+		"ip_is_private": true,
+		"outbound":      "direct",
+	})
+
+	ruleSets := make([]any, 0, 12)
+	addRuleSet := func(tag, rawURL string) {
+		ruleSets = append(ruleSets, map[string]any{
+			"tag":             tag,
+			"type":            "remote",
+			"format":          "binary",
+			"url":             rawURL,
+			"download_detour": "proxy",
+		})
+	}
+
+	if rules.EnableAdBlock {
+		addRuleSet("geosite-category-ads-all", singGeositeBase+"/geosite-category-ads-all.srs")
+		routeRules = append(routeRules, map[string]any{
+			"rule_set": []string{"geosite-category-ads-all"},
+			"action":   "reject",
+		})
+	}
+	if rules.EnableAI {
+		addRuleSet("geosite-openai", singGeositeBase+"/geosite-openai.srs")
+		addRuleSet("geosite-anthropic", singGeositeBase+"/geosite-anthropic.srs")
+		addRuleSet("geosite-google-gemini", singGeositeBase+"/geosite-google-gemini.srs")
+		routeRules = append(routeRules, map[string]any{
+			"rule_set": []string{"geosite-openai", "geosite-anthropic", "geosite-google-gemini"},
+			"outbound": "🤖 AI 服务",
+		})
+	}
+	if rules.EnableStreaming {
+		addRuleSet("geosite-youtube", singGeositeBase+"/geosite-youtube.srs")
+		addRuleSet("geosite-netflix", singGeositeBase+"/geosite-netflix.srs")
+		addRuleSet("geosite-disney", singGeositeBase+"/geosite-disney.srs")
+		routeRules = append(routeRules, map[string]any{
+			"rule_set": []string{"geosite-youtube", "geosite-netflix", "geosite-disney"},
+			"outbound": "🎬 流媒体",
+		})
+	}
+	if rules.EnableTelegram {
+		addRuleSet("geosite-telegram", singGeositeBase+"/geosite-telegram.srs")
+		routeRules = append(routeRules, map[string]any{
+			"rule_set": []string{"geosite-telegram"},
+			"outbound": "💬 Telegram",
+		})
+	}
+	if rules.EnableApple {
+		addRuleSet("geosite-apple", singGeositeBase+"/geosite-apple.srs")
+		routeRules = append(routeRules, map[string]any{
+			"rule_set": []string{"geosite-apple"},
+			"outbound": "🍎 Apple",
+		})
+	}
+
+	dnsRules := make([]any, 0, 1)
+	if rules.EnableCNDirect {
+		addRuleSet("geosite-cn", singGeositeBase+"/geosite-cn.srs")
+		addRuleSet("geoip-cn", singGeoipBase+"/geoip-cn.srs")
+		routeRules = append(routeRules, map[string]any{
+			"rule_set": []string{"geosite-cn", "geoip-cn"},
+			"outbound": "direct",
+		})
+		dnsRules = append(dnsRules, map[string]any{
+			"rule_set": "geosite-cn",
+			"server":   "dns-direct",
+		})
+	}
+
+	finalOutbound := "proxy"
+	if normalizeFinalPolicy(rules.FinalPolicy) == "direct" {
+		finalOutbound = "direct"
+	}
 
 	doc := map[string]any{
 		"log": map[string]any{
@@ -111,12 +406,7 @@ func renderSingbox(nodes []resolvedNode) (string, error) {
 					"type": "local",
 				},
 			},
-			"rules": []any{
-				map[string]any{
-					"rule_set": "geosite-cn",
-					"server":   "dns-direct",
-				},
-			},
+			"rules": dnsRules,
 			"final": "dns-remote",
 		},
 		"inbounds": []any{
@@ -129,40 +419,9 @@ func renderSingbox(nodes []resolvedNode) (string, error) {
 		},
 		"outbounds": outbounds,
 		"route": map[string]any{
-			"rules": []any{
-				map[string]any{
-					"action": "sniff",
-				},
-				map[string]any{
-					"protocol": "dns",
-					"action":   "hijack-dns",
-				},
-				map[string]any{
-					"ip_is_private": true,
-					"outbound":      "direct",
-				},
-				map[string]any{
-					"rule_set": []string{"geosite-cn", "geoip-cn"},
-					"outbound": "direct",
-				},
-			},
-			"rule_set": []any{
-				map[string]any{
-					"tag":             "geosite-cn",
-					"type":            "remote",
-					"format":          "binary",
-					"url":             geositeCNRuleSetURL,
-					"download_detour": "proxy",
-				},
-				map[string]any{
-					"tag":             "geoip-cn",
-					"type":            "remote",
-					"format":          "binary",
-					"url":             geoipCNRuleSetURL,
-					"download_detour": "proxy",
-				},
-			},
-			"final":                   "proxy",
+			"rules":                   routeRules,
+			"rule_set":                ruleSets,
+			"final":                   finalOutbound,
 			"auto_detect_interface":   true,
 			"default_domain_resolver": "dns-direct",
 		},
@@ -173,6 +432,49 @@ func renderSingbox(nodes []resolvedNode) (string, error) {
 		},
 	}
 
+	return marshalSingboxJSON(doc)
+}
+
+func mapCustomRuleToSingbox(line string) map[string]any {
+	parts := strings.Split(line, ",")
+	if len(parts) < 3 {
+		return nil
+	}
+	kind := strings.ToUpper(strings.TrimSpace(parts[0]))
+	val := strings.TrimSpace(parts[1])
+	policy := strings.TrimSpace(parts[2])
+	if val == "" || policy == "" {
+		return nil
+	}
+
+	rule := make(map[string]any)
+	switch kind {
+	case "DOMAIN":
+		rule["domain"] = []string{val}
+	case "DOMAIN-SUFFIX":
+		rule["domain_suffix"] = []string{val}
+	case "DOMAIN-KEYWORD":
+		rule["domain_keyword"] = []string{val}
+	case "IP-CIDR", "IP-CIDR6":
+		rule["ip_cidr"] = []string{val}
+	default:
+		return nil
+	}
+
+	switch strings.ToUpper(policy) {
+	case "DIRECT":
+		rule["outbound"] = "direct"
+	case "REJECT":
+		rule["action"] = "reject"
+	case "PROXY", "🚀 节点选择":
+		rule["outbound"] = "proxy"
+	default:
+		rule["outbound"] = policy
+	}
+	return rule
+}
+
+func marshalSingboxJSON(doc map[string]any) (string, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

@@ -282,6 +282,7 @@ func (s *Server) buildAPIRouter() chi.Router {
 			r.Delete("/sync-targets/{id}", s.handleDeleteSyncTarget)
 			r.Post("/sync-targets/{id}/push", s.handlePushSyncTarget)
 			r.Post("/sync-targets/push-all", s.handlePushAllSyncTargets)
+			r.Post("/sync-targets/preview-profile", s.handlePreviewSyncProfile)
 			r.Get("/sync-targets/history", s.handleListSyncHistory)
 
 			r.Post("/backup/export", s.handleBackupExport)

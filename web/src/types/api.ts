@@ -858,7 +858,38 @@ export interface RoutingRulesResponse {
 
 // --- Milestone 5: Cluster Subscriptions, Remote Sync & Encrypted Backup ---
 
-export type SubFormat = "base64" | "uri" | "singbox" | "clash";
+export type SubFormat = "base64" | "uri" | "singbox" | "clash" | "loon";
+
+export type SubStoreMode = "sub" | "file";
+export type FinalPolicyMode = "proxy" | "direct";
+
+export interface ProfileRulesConfig {
+  enable_group_by_node: boolean;
+  enable_ai: boolean;
+  enable_streaming: boolean;
+  enable_telegram: boolean;
+  enable_apple: boolean;
+  enable_adblock: boolean;
+  enable_cn_direct: boolean;
+  final_policy: FinalPolicyMode;
+  custom_rules?: string;
+  custom_template?: string;
+  custom_template_url?: string;
+}
+
+export interface SyncProfilePreviewRequest {
+  member_id: number;
+  format: SubFormat;
+  profile_rules?: ProfileRulesConfig;
+  proxy_url?: string;
+}
+
+export interface SyncProfilePreviewResponse {
+  format: SubFormat;
+  filename: string;
+  node_count: number;
+  content: string;
+}
 
 export interface SubscriptionNodeItem {
   name: string;
@@ -885,6 +916,8 @@ export interface SyncTargetConfig {
   file_path?: string;
   sub_store_url?: string;
   sub_store_name?: string;
+  sub_store_mode?: SubStoreMode;
+  profile_rules?: ProfileRulesConfig;
   proxy_url?: string;
 }
 

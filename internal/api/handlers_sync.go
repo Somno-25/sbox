@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -13,19 +15,27 @@ import (
 
 	"github.com/sbox-panel/sbox-panel/internal/model"
 	"github.com/sbox-panel/sbox-panel/internal/store"
+	"github.com/sbox-panel/sbox-panel/internal/subgen"
 	"github.com/sbox-panel/sbox-panel/internal/syncer"
 )
 
+const (
+	customTemplateFetchTimeout = 15 * time.Second
+	maxCustomTemplateBytes     = 5 << 20 // 5 MiB
+)
+
 type syncTargetConfigPayload struct {
-	Token        *string `json:"token"`
-	GistID       *string `json:"gist_id"`
-	Repo         *string `json:"repo"`
-	Branch       *string `json:"branch"`
-	FilePath     *string `json:"file_path"`
-	SubStoreURL  *string `json:"sub_store_url"`
-	SubStoreName *string `json:"sub_store_name"`
-	ProxyURL     *string `json:"proxy_url"`
-	APIBaseURL   *string `json:"api_base_url"`
+	Token        *string                    `json:"token"`
+	GistID       *string                    `json:"gist_id"`
+	Repo         *string                    `json:"repo"`
+	Branch       *string                    `json:"branch"`
+	FilePath     *string                    `json:"file_path"`
+	SubStoreURL  *string                    `json:"sub_store_url"`
+	SubStoreName *string                    `json:"sub_store_name"`
+	SubStoreMode *string                    `json:"sub_store_mode"`
+	ProfileRules *subgen.ProfileRulesConfig `json:"profile_rules"`
+	ProxyURL     *string                    `json:"proxy_url"`
+	APIBaseURL   *string                    `json:"api_base_url"`
 }
 
 type syncTargetPayload struct {
@@ -66,6 +76,13 @@ func applySyncConfigPatch(dst *model.SyncTargetConfig, patch *syncTargetConfigPa
 	if patch.SubStoreName != nil {
 		dst.SubStoreName = strings.TrimSpace(*patch.SubStoreName)
 	}
+	if patch.SubStoreMode != nil {
+		dst.SubStoreMode = strings.ToLower(strings.TrimSpace(*patch.SubStoreMode))
+	}
+	if patch.ProfileRules != nil {
+		copied := *patch.ProfileRules
+		dst.ProfileRules = &copied
+	}
 	if patch.ProxyURL != nil {
 		dst.ProxyURL = strings.TrimSpace(*patch.ProxyURL)
 	}
@@ -90,7 +107,7 @@ func validateSyncTarget(t *model.SyncTarget) error {
 	}
 	format, ok := normalizeSubFormat(t.Format, false)
 	if !ok {
-		return errors.New("format must be 'uri', 'base64', 'singbox', or 'clash'")
+		return errors.New("format must be 'uri', 'base64', 'singbox', 'clash', or 'loon'")
 	}
 	t.Format = format
 
@@ -134,6 +151,11 @@ func validateSyncTarget(t *model.SyncTarget) error {
 		if strings.TrimSpace(t.Config.SubStoreURL) == "" {
 			return errors.New("config.sub_store_url is required for sub_store target")
 		}
+		mode := strings.ToLower(strings.TrimSpace(t.Config.SubStoreMode))
+		if mode != "" && mode != "sub" && mode != "file" {
+			return errors.New("config.sub_store_mode must be 'sub' or 'file'")
+		}
+		t.Config.SubStoreMode = mode
 	}
 	return nil
 }
@@ -177,10 +199,15 @@ func (s *Server) handleCreateSyncTarget(w http.ResponseWriter, r *http.Request) 
 	if req.MemberID != nil {
 		t.MemberID = *req.MemberID
 	}
+	applySyncConfigPatch(&t.Config, req.Config)
 	if req.Format != nil && strings.TrimSpace(*req.Format) != "" {
 		t.Format = *req.Format
 	} else if strings.EqualFold(strings.TrimSpace(t.Type), "sub_store") {
-		t.Format = "clash"
+		if strings.EqualFold(t.Config.SubStoreMode, "file") {
+			t.Format = "loon"
+		} else {
+			t.Format = "clash"
+		}
 	} else {
 		t.Format = "base64"
 	}
@@ -190,7 +217,6 @@ func (s *Server) handleCreateSyncTarget(w http.ResponseWriter, r *http.Request) 
 	if req.AutoPush != nil {
 		t.AutoPush = *req.AutoPush
 	}
-	applySyncConfigPatch(&t.Config, req.Config)
 
 	if err := validateSyncTarget(t); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -297,6 +323,75 @@ func (s *Server) handleDeleteSyncTarget(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func resolveProfileRules(ctx context.Context, raw *subgen.ProfileRulesConfig, proxyURL string) (*subgen.ProfileRulesConfig, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	copied := *raw
+	if strings.TrimSpace(copied.CustomTemplate) == "" && strings.TrimSpace(copied.CustomTemplateURL) != "" {
+		tpl, err := fetchCustomTemplate(ctx, copied.CustomTemplateURL, proxyURL)
+		if err != nil {
+			return nil, fmt.Errorf("fetch custom_template_url: %w", err)
+		}
+		copied.CustomTemplate = tpl
+	}
+	return &copied, nil
+}
+
+func fetchCustomTemplate(ctx context.Context, rawURL, proxyURL string) (string, error) {
+	targetURL := strings.TrimSpace(rawURL)
+	parsed, err := url.Parse(targetURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("invalid custom_template_url %q", rawURL)
+	}
+
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if p := strings.TrimSpace(proxyURL); p != "" {
+		if strings.Contains(p, "{url}") {
+			targetURL = strings.ReplaceAll(p, "{url}", targetURL)
+		} else if pu, pErr := url.Parse(p); pErr == nil && pu.Host != "" {
+			scheme := strings.ToLower(pu.Scheme)
+			if (scheme == "http" || scheme == "https") && strings.HasSuffix(p, "/") {
+				targetURL = strings.TrimRight(p, "/") + "/" + targetURL
+			} else if scheme == "http" || scheme == "https" || scheme == "socks5" || scheme == "socks5h" {
+				tr.Proxy = http.ProxyURL(pu)
+			}
+		}
+	}
+
+	fetchCtx, cancel := context.WithTimeout(ctx, customTemplateFetchTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "sbox-panel/1.4")
+
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   customTemplateFetchTimeout,
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCustomTemplateBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxCustomTemplateBytes {
+		return "", fmt.Errorf("template exceeds %d MiB limit", maxCustomTemplateBytes>>20)
+	}
+	return string(data), nil
+}
+
 func (s *Server) executeSyncTargetPush(ctx context.Context, t *model.SyncTarget) (*model.SyncTarget, syncer.PushResult) {
 	now := time.Now().UTC()
 	var res syncer.PushResult
@@ -308,23 +403,54 @@ func (s *Server) executeSyncTargetPush(ctx context.Context, t *model.SyncTarget)
 			Message: fmt.Sprintf("bound member (id=%d) not found: %v", t.MemberID, err),
 		}
 	} else {
-		// Real Sub-Store `source: "local"` parses Clash Mihomo YAML (all 9+ protocols including Snell)
-		// or plain URI lines — NOT full sing-box client JSON!
+		ps, _ := s.store.GetPanelSettings(ctx)
+		instanceID := strings.TrimSpace(ps.InstanceID)
+		if instanceID == "" {
+			instanceID = "sbox-panel"
+		}
+		proxyURL := strings.TrimSpace(t.Config.ProxyURL)
+		if proxyURL == "" {
+			proxyURL = strings.TrimSpace(ps.GithubProxy)
+		}
+
+		isSubStoreFile := t.Type == "sub_store" && strings.EqualFold(strings.TrimSpace(t.Config.SubStoreMode), "file")
 		renderFormat := t.Format
-		if t.Type == "sub_store" {
-			if renderFormat == "singbox" {
+		var effectiveRules *subgen.ProfileRulesConfig
+		var renderErr error
+
+		if isSubStoreFile {
+			// Sub-Store /api/files mode: render complete client profile with rules (Loon / Clash / sing-box).
+			if renderFormat != "loon" && renderFormat != "clash" && renderFormat != "singbox" {
+				renderFormat = "loon"
+			}
+			rulesSrc := t.Config.ProfileRules
+			if rulesSrc == nil {
+				def := subgen.DefaultProfileRules()
+				rulesSrc = &def
+			}
+			effectiveRules, renderErr = resolveProfileRules(ctx, rulesSrc, proxyURL)
+		} else if t.Type == "sub_store" {
+			// Sub-Store /api/subs pure-node mode: Clash Mihomo YAML or plain URI lines.
+			if renderFormat == "singbox" || renderFormat == "loon" {
 				renderFormat = "clash"
 			} else if renderFormat != "clash" {
 				renderFormat = "uri"
 			}
+		} else if t.Config.ProfileRules != nil {
+			// GitHub Gist / Repo targets can also opt into client profile rules & custom templates.
+			effectiveRules, renderErr = resolveProfileRules(ctx, t.Config.ProfileRules, proxyURL)
 		}
-		out, renderErr := s.renderMemberSubscription(ctx, member, renderFormat, "")
-		if renderErr == nil && t.Type == "sub_store" && renderFormat != "clash" {
-			// Automatically promote to Clash Mihomo YAML if any rendered node is Snell so Sub-Store parses it losslessly.
+
+		var out *subgen.RenderOutput
+		if renderErr == nil {
+			out, renderErr = s.renderMemberSubscriptionWithRules(ctx, member, renderFormat, "", effectiveRules)
+		}
+		if renderErr == nil && t.Type == "sub_store" && !isSubStoreFile && renderFormat != "clash" {
+			// Automatically promote pure-node /api/subs push to Clash Mihomo YAML if any rendered node is Snell.
 			for _, n := range out.Nodes {
 				if strings.EqualFold(n.Protocol, "snell") {
 					renderFormat = "clash"
-					out, renderErr = s.renderMemberSubscription(ctx, member, "clash", "")
+					out, renderErr = s.renderMemberSubscriptionWithRules(ctx, member, "clash", "", nil)
 					break
 				}
 			}
@@ -335,16 +461,6 @@ func (s *Server) executeSyncTargetPush(ctx context.Context, t *model.SyncTarget)
 				Message: "render subscription failed: " + renderErr.Error(),
 			}
 		} else {
-			ps, _ := s.store.GetPanelSettings(ctx)
-			instanceID := strings.TrimSpace(ps.InstanceID)
-			if instanceID == "" {
-				instanceID = "sbox-panel"
-			}
-			proxyURL := strings.TrimSpace(t.Config.ProxyURL)
-			if proxyURL == "" {
-				proxyURL = strings.TrimSpace(ps.GithubProxy)
-			}
-
 			pushCfg := syncer.PushTargetConfig{
 				ID:           t.ID,
 				Name:         t.Name,
@@ -359,6 +475,7 @@ func (s *Server) executeSyncTargetPush(ctx context.Context, t *model.SyncTarget)
 				FilePath:     t.Config.FilePath,
 				SubStoreURL:  t.Config.SubStoreURL,
 				SubStoreName: t.Config.SubStoreName,
+				SubStoreMode: t.Config.SubStoreMode,
 				ProxyURL:     proxyURL,
 				APIBaseURL:   t.Config.APIBaseURL,
 			}
@@ -450,6 +567,73 @@ func (s *Server) handlePushAllSyncTargets(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"results": results,
+	})
+}
+
+func (s *Server) handlePreviewSyncProfile(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var req struct {
+		MemberID     int64                      `json:"member_id"`
+		Format       string                     `json:"format"`
+		ProfileRules *subgen.ProfileRulesConfig `json:"profile_rules"`
+		ProxyURL     string                     `json:"proxy_url"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.MemberID <= 0 {
+		writeError(w, http.StatusBadRequest, "member_id is required")
+		return
+	}
+
+	member, err := s.store.GetMember(ctx, req.MemberID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "member not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load member")
+		return
+	}
+
+	rawFmt := strings.TrimSpace(req.Format)
+	if rawFmt == "" {
+		rawFmt = "loon"
+	}
+	format, ok := normalizeSubFormat(rawFmt, false)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "format must be 'uri', 'base64', 'singbox', 'clash', or 'loon'")
+		return
+	}
+
+	proxyURL := strings.TrimSpace(req.ProxyURL)
+	if proxyURL == "" {
+		proxyURL, _ = s.store.GetSettingDefault(ctx, model.SettingGithubProxy, "")
+	}
+
+	rulesSrc := req.ProfileRules
+	if rulesSrc == nil && (format == "loon" || format == "clash" || format == "singbox") {
+		def := subgen.DefaultProfileRules()
+		rulesSrc = &def
+	}
+	resolvedRules, err := resolveProfileRules(ctx, rulesSrc, proxyURL)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	out, err := s.renderMemberSubscriptionWithRules(ctx, member, format, extractNonLoopbackHost(r), resolvedRules)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "render profile preview failed: "+err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"format":     out.Format,
+		"filename":   out.Filename,
+		"node_count": len(out.Nodes),
+		"content":    out.Content,
 	})
 }
 

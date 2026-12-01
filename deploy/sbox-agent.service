@@ -13,7 +13,7 @@
 
 [Unit]
 Description=sbox-agent - sbox-panel managed node agent
-Documentation=https://github.com/Yan-nian/sbox
+Documentation=https://github.com/Somno-25/sbox
 After=network-online.target nss-lookup.target
 Wants=network-online.target
 StartLimitIntervalSec=0

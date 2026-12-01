@@ -37,12 +37,12 @@
 
 ## 一键部署（Linux `systemd`）
 
-支持 Linux `amd64` 与 `arm64`，自动从 [GitHub Releases](https://github.com/Yan-nian/sbox/releases) 拉取静态二进制并校验 `checksums.txt` SHA-256。
+支持 Linux `amd64` 与 `arm64`，自动从 [GitHub Releases](https://github.com/Somno-25/sbox/releases) 拉取静态二进制并校验 `checksums.txt` SHA-256。
 
 ### 1. 安装 Master 面板
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh | sudo bash
 ```
 
 安装完成后脚本会自动调用 `sbox-panel show-url` 输出随机生成的安全入口 URL（例如 `http://<YOUR_IP>:18080/sbox-xxxxxxxx/`）。
@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.s
 常用可选参数（支持任意组合）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh | sudo bash -s -- install \
+curl -fsSL https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh | sudo bash -s -- install \
   --port 18080 \
   --data-dir /var/lib/sbox-panel \
   --service-name sbox-panel \
@@ -64,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.s
 ### 2. 原地升级 Master（完整保留数据与配置）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh | sudo bash -s -- upgrade
+curl -fsSL https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh | sudo bash -s -- upgrade
 ```
 
 升级会自动复用现有 `systemd` 单元的 `--bin-path`、`--data-dir` 与监听端口，并在启动探活失败时自动回滚至旧版二进制。若服务名自定义（如 `sbox-panel-test`），附加 `--service-name sbox-panel-test` 即可。
@@ -74,7 +74,7 @@ curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.s
 在 Master 面板进入 **节点管理 → 添加远程节点**，复制面板生成的一键接入命令并在远端 VPS 上执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh | sudo bash -s -- agent \
+curl -fsSL https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh | sudo bash -s -- agent \
   --master "https://<MASTER_HOST>:18080/<web_base_path>" \
   --token "<NODE_TOKEN>"
 ```
@@ -84,17 +84,17 @@ curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.s
 - 原地升级 Agent 二进制（保持 `/etc/sbox-agent.env` 与 `/var/lib/sbox-agent` 不变）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh | sudo bash -s -- upgrade --service-name sbox-agent
+curl -fsSL https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh | sudo bash -s -- upgrade --service-name sbox-agent
 ```
 
 ### 4. 卸载
 
 ```bash
 # 默认保留数据目录（/var/lib/sbox-panel 或 /var/lib/sbox-agent）
-curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh | sudo bash -s -- uninstall
+curl -fsSL https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh | sudo bash -s -- uninstall
 
 # 如需连同数据目录一并清空，追加 --purge；卸载 Agent 时追加 --service-name sbox-agent
-curl -fsSL https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh | sudo bash -s -- uninstall --service-name sbox-agent --purge
+curl -fsSL https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh | sudo bash -s -- uninstall --service-name sbox-agent --purge
 ```
 
 ---

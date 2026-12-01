@@ -131,11 +131,11 @@ func TestV130PanelVersionUpdateCheckAndSelfUpgradeEndpoints(t *testing.T) {
 	var ghSrv *httptest.Server
 	ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/Yan-nian/sbox/releases/latest", "/repos/Yan-nian/sbox/releases/tags/v1.3.0":
+		case "/repos/Somno-25/sbox/releases/latest", "/repos/Somno-25/sbox/releases/tags/v1.3.0":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"tag_name":     "v1.3.0",
 				"name":         "v1.3.0",
-				"html_url":     "https://github.com/Yan-nian/sbox/releases/tag/v1.3.0",
+				"html_url":     "https://github.com/Somno-25/sbox/releases/tag/v1.3.0",
 				"body":         "Release v1.3.0 notes",
 				"published_at": "2026-12-01T10:00:00Z",
 				"assets": []map[string]any{

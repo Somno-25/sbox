@@ -17,7 +17,7 @@ import (
 	"github.com/sbox-panel/sbox-panel/internal/store"
 )
 
-const installScriptURL = "https://raw.githubusercontent.com/Yan-nian/sbox/main/deploy/install.sh"
+const installScriptURL = "https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh"
 
 // parseNodeIDQuery reads `?node_id=` returning defaultID when empty/invalid.
 // If allowAll is true, `"0"` or `"all"` returns 0.

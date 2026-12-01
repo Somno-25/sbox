@@ -25,7 +25,7 @@ import (
 
 const (
 	// DefaultRepo is the default GitHub repository hosting sbox-panel releases.
-	DefaultRepo = "Yan-nian/sbox"
+	DefaultRepo = "Somno-25/sbox"
 
 	defaultGitHubAPIBase = "https://api.github.com"
 	maxDownloadBytes     = 100 << 20 // 100 MiB cap
@@ -63,7 +63,7 @@ type CheckResult struct {
 // UpgradeOptions controls an in-place sbox-panel self-upgrade.
 type UpgradeOptions struct {
 	TargetVersion  string `json:"version,omitempty"` // "" or "latest" -> latest release
-	Repo           string `json:"repo,omitempty"`    // default "Yan-nian/sbox"
+	Repo           string `json:"repo,omitempty"`    // default "Somno-25/sbox"
 	ProxyURL       string `json:"proxy_url,omitempty"`
 	DataDir        string `json:"-"`
 	CurrentVersion string `json:"-"`

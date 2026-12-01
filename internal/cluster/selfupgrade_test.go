@@ -100,7 +100,7 @@ func TestAgentSelfUpgradeRPCAndHelloPublicIP(t *testing.T) {
 	var ghSrv *httptest.Server
 	ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/Yan-nian/sbox/releases/latest", "/repos/Yan-nian/sbox/releases/tags/v1.3.0":
+		case "/repos/Somno-25/sbox/releases/latest", "/repos/Somno-25/sbox/releases/tags/v1.3.0":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"tag_name": "v1.3.0",
 				"assets": []map[string]any{

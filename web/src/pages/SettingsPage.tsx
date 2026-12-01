@@ -356,7 +356,7 @@ export function SettingsPage() {
             <div>
               <span className="text-ink-muted">发布仓库</span>
               <div className="mt-0.5 font-mono text-sm text-ink-secondary">
-                {versionInfo?.repo || "Yan-nian/sbox"}
+                {versionInfo?.repo || "Somno-25/sbox"}
               </div>
             </div>
           </div>

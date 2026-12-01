@@ -81,11 +81,11 @@ func TestCheckLatestAndPrepareUpgrade_EndToEnd(t *testing.T) {
 	serveBadChecksum := false
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/Yan-nian/sbox/releases/latest", "/repos/Yan-nian/sbox/releases/tags/v1.3.0":
+		case "/repos/Somno-25/sbox/releases/latest", "/repos/Somno-25/sbox/releases/tags/v1.3.0":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"tag_name":     "v1.3.0",
 				"name":         "v1.3.0",
-				"html_url":     "https://github.com/Yan-nian/sbox/releases/tag/v1.3.0",
+				"html_url":     "https://github.com/Somno-25/sbox/releases/tag/v1.3.0",
 				"body":         "In-place self-upgrade support",
 				"published_at": "2026-12-01T10:00:00Z",
 				"assets": []map[string]any{

@@ -28,6 +28,7 @@ import { useToast } from "@/components/ui/Toast";
 import {
   Badge,
   Button,
+  Disclosure,
   Field,
   Input,
   Modal,
@@ -596,8 +597,8 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
       <Modal
         open={addOpen}
         onClose={() => !creating && setAddOpen(false)}
-        title="添加远程受控 VPS 节点"
-        description="创建后生成专属 64 位接入密钥与一键部署命令，被管 VPS 无需开放任何面板入站端口"
+        title="添加远程节点"
+        description="输入节点名称即可生成一键接入命令，被管服务器无需开放任何面板端口"
         size="md"
         footer={
           <>
@@ -616,7 +617,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               size="sm"
               loading={creating}
             >
-              创建并生成接入命令
+              创建并生成命令
             </Button>
           </>
         }
@@ -625,7 +626,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
           <Field
             label="节点名称"
             htmlFor="node-add-name"
-            hint="唯一标识，例如 jp-tokyo、us-lax、hk-cmi"
+            hint="唯一标识，例如 jp-tokyo、us-gcp、hk-cmi"
           >
             <Input
               id="node-add-name"
@@ -637,35 +638,37 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
             />
           </Field>
 
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <Field label="公网 IPv4（可选）" htmlFor="node-add-v4" hint="留空在 Agent 回连后自动上报">
-              <Input
-                id="node-add-v4"
-                value={addIpv4}
-                onChange={(e) => setAddIpv4(e.target.value)}
-                placeholder="自动上报"
-                className="font-mono"
-              />
-            </Field>
-            <Field label="公网 IPv6（可选）" htmlFor="node-add-v6">
-              <Input
-                id="node-add-v6"
-                value={addIpv6}
-                onChange={(e) => setAddIpv6(e.target.value)}
-                placeholder="自动上报"
-                className="font-mono"
-              />
-            </Field>
-          </div>
+          <Disclosure title="高级选项" summary="公网 IP 将在节点连上后自动上报">
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              <Field label="公网 IPv4（可选）" htmlFor="node-add-v4">
+                <Input
+                  id="node-add-v4"
+                  value={addIpv4}
+                  onChange={(e) => setAddIpv4(e.target.value)}
+                  placeholder="连上后自动上报"
+                  className="font-mono text-xs"
+                />
+              </Field>
+              <Field label="公网 IPv6（可选）" htmlFor="node-add-v6">
+                <Input
+                  id="node-add-v6"
+                  value={addIpv6}
+                  onChange={(e) => setAddIpv6(e.target.value)}
+                  placeholder="连上后自动上报"
+                  className="font-mono text-xs"
+                />
+              </Field>
+            </div>
 
-          <Field label="备注（可选）" htmlFor="node-add-note">
-            <Input
-              id="node-add-note"
-              value={addNote}
-              onChange={(e) => setAddNote(e.target.value)}
-              placeholder="东京 IIJ 线路 · 1C1G"
-            />
-          </Field>
+            <Field label="备注（可选）" htmlFor="node-add-note">
+              <Input
+                id="node-add-note"
+                value={addNote}
+                onChange={(e) => setAddNote(e.target.value)}
+                placeholder="例如：东京 IIJ 线路 · 1C1G"
+              />
+            </Field>
+          </Disclosure>
         </form>
       </Modal>
 
@@ -674,7 +677,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         open={onboarding !== null}
         onClose={() => setOnboarding(null)}
         title={`远程节点接入命令 · ${onboarding?.nodeName ?? ""}`}
-        description="密钥仅展示一次；在目标 VPS 上以 root 执行下方命令即可完成受控 Agent 部署"
+        description="密钥仅展示一次；在目标 VPS 上以 root 执行一键命令即可完成接入"
         size="lg"
         footer={
           <Button variant="primary" size="sm" onClick={() => setOnboarding(null)}>
@@ -686,47 +689,31 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
           <div className="space-y-4 text-xs">
             <div className="flex items-start gap-2.5 rounded-md border border-ok/35 bg-ok/10 p-3">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
-              <div className="text-ink-secondary leading-relaxed">
-                <span className="font-medium text-ink">零入站暴露 & 断网自治：</span>
-                被管 VPS 无需放行任何管理端口。Agent 启动后通过加密 WebSocket 主动回连主控；即使主控重启，节点本地{" "}
-                <code className="font-mono text-ink">sing-box</code> 仍保持独立运行不中断。
+              <div className="leading-relaxed text-ink-secondary">
+                被管服务器无需放行管理端口，启动后将加密回连主控；即使主控重启，节点代理服务仍独立运行不中断。
               </div>
             </div>
 
-            <div className="flex items-center justify-between rounded-md border border-hairline bg-recessed px-3.5 py-2.5">
-              <div>
-                <div className="font-medium text-ink">主控使用自签 HTTPS 证书 (--insecure)</div>
-                <div className="text-[11px] text-ink-muted">
-                  若主控启用了自签 TLS 证书，开启此选项将在命令中追加 --insecure
-                </div>
-              </div>
-              <Switch
-                checked={appendInsecure}
-                onChange={setAppendInsecure}
-                label="追加 --insecure 参数"
-              />
-            </div>
-
-            {/* One-click install command */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+            {/* Primary: 1-Click Install Command */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 font-medium text-ink">
                   <Terminal className="h-3.5 w-3.5 text-accent" />
-                  一键安装并注册 systemd Agent 服务（推荐）
+                  一键安装并启动节点 Agent
                 </span>
                 <Button
-                  variant="secondary"
-                  size="xs"
+                  variant="primary"
+                  size="sm"
                   onClick={() =>
                     void copyValue("onb-install", onboardingCommands.installCmd, "一键接入命令")
                   }
                 >
                   {copiedKey === "onb-install" ? (
-                    <Check className="h-3 w-3 text-ok" />
+                    <Check className="h-3.5 w-3.5" />
                   ) : (
-                    <Copy className="h-3 w-3" />
+                    <Copy className="h-3.5 w-3.5" />
                   )}
-                  复制命令
+                  {copiedKey === "onb-install" ? "已复制命令" : "复制一键命令"}
                 </Button>
               </div>
               <pre className="overflow-x-auto rounded-md border border-hairline bg-recessed p-3 font-mono text-[11px] leading-relaxed text-ink">
@@ -734,53 +721,71 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               </pre>
             </div>
 
-            {/* Manual binary invocation */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-ink-secondary">
-                  手动命令行启动（已有 sbox-panel 二进制时）
-                </span>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() =>
-                    void copyValue("onb-manual", onboardingCommands.manualCmd, "手动启动命令")
-                  }
-                >
-                  {copiedKey === "onb-manual" ? (
-                    <Check className="h-3 w-3 text-ok" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  复制
-                </Button>
+            {/* Collapsible: More Onboarding Options */}
+            <Disclosure
+              title="更多接入方式"
+              summary="自签证书选项 · 手动命令行 · 节点密钥"
+            >
+              <div className="flex items-center justify-between rounded-md border border-hairline bg-surface px-3 py-2">
+                <div>
+                  <div className="font-medium text-ink">主控使用自签 HTTPS 证书 (--insecure)</div>
+                  <div className="text-[11px] text-ink-muted">
+                    开启后将在上方一键命令与手动命令中追加 --insecure 参数
+                  </div>
+                </div>
+                <Switch
+                  checked={appendInsecure}
+                  onChange={setAppendInsecure}
+                  label="追加 --insecure 参数"
+                />
               </div>
-              <pre className="overflow-x-auto rounded-md border border-hairline bg-recessed p-3 font-mono text-[11px] leading-relaxed text-ink-secondary">
-                {onboardingCommands.manualCmd}
-              </pre>
-            </div>
 
-            {/* Raw node token */}
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-ink-muted">节点接入密钥 (SBOX_TOKEN)</span>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => void copyValue("onb-token", onboarding.token, "节点密钥")}
-                >
-                  {copiedKey === "onb-token" ? (
-                    <Check className="h-3 w-3 text-ok" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  复制密钥
-                </Button>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-ink-secondary">
+                    手动命令行启动（已有 sbox-panel 程序时）
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() =>
+                      void copyValue("onb-manual", onboardingCommands.manualCmd, "手动启动命令")
+                    }
+                  >
+                    {copiedKey === "onb-manual" ? (
+                      <Check className="h-3 w-3 text-ok" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    复制
+                  </Button>
+                </div>
+                <pre className="overflow-x-auto rounded-md border border-hairline bg-surface p-2.5 font-mono text-[11px] leading-relaxed text-ink-secondary">
+                  {onboardingCommands.manualCmd}
+                </pre>
               </div>
-              <code className="block truncate rounded border border-hairline bg-recessed px-3 py-2 font-mono text-[11px] text-ink">
-                {onboarding.token}
-              </code>
-            </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-ink-muted">节点接入密钥</span>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => void copyValue("onb-token", onboarding.token, "节点密钥")}
+                  >
+                    {copiedKey === "onb-token" ? (
+                      <Check className="h-3 w-3 text-ok" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    复制密钥
+                  </Button>
+                </div>
+                <code className="block truncate rounded border border-hairline bg-surface px-3 py-2 font-mono text-[11px] text-ink">
+                  {onboarding.token}
+                </code>
+              </div>
+            </Disclosure>
           </div>
         )}
       </Modal>
@@ -789,7 +794,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
       <Modal
         open={editTarget !== null}
         onClose={() => !savingEdit && setEditTarget(null)}
-        title={`编辑节点配置 · ${editTarget?.name ?? ""}`}
+        title={`编辑节点 · ${editTarget?.name ?? ""}`}
         size="md"
         footer={
           <>
@@ -814,61 +819,13 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         }
       >
         <form id="edit-node-form" onSubmit={handleSaveEdit} className="space-y-4">
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <Field label="节点名称" htmlFor="node-edit-name">
-              <Input
-                id="node-edit-name"
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="font-mono"
-                required
-              />
-            </Field>
-            <Field label="sing-box 日志级别" htmlFor="node-edit-log">
-              <Select
-                id="node-edit-log"
-                value={editLogLevel}
-                onChange={(e) => setEditLogLevel(e.target.value)}
-              >
-                <option value="trace">trace</option>
-                <option value="debug">debug</option>
-                <option value="info">info</option>
-                <option value="warn">warn</option>
-                <option value="error">error</option>
-                <option value="fatal">fatal</option>
-              </Select>
-            </Field>
-          </div>
-
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <Field label="公网 IPv4 覆写" htmlFor="node-edit-v4">
-              <Input
-                id="node-edit-v4"
-                value={editIpv4}
-                onChange={(e) => setEditIpv4(e.target.value)}
-                className="font-mono"
-              />
-            </Field>
-            <Field label="公网 IPv6 覆写" htmlFor="node-edit-v6">
-              <Input
-                id="node-edit-v6"
-                value={editIpv6}
-                onChange={(e) => setEditIpv6(e.target.value)}
-                className="font-mono"
-              />
-            </Field>
-          </div>
-
-          <Field
-            label="节点专属 GitHub 下载代理（可选）"
-            htmlFor="node-edit-proxy"
-            hint="留空沿用主控全局设置，例如 https://ghfast.top/"
-          >
+          <Field label="节点名称" htmlFor="node-edit-name">
             <Input
-              id="node-edit-proxy"
-              value={editProxy}
-              onChange={(e) => setEditProxy(e.target.value)}
+              id="node-edit-name"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
               className="font-mono"
+              required
             />
           </Field>
 
@@ -877,8 +834,61 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               id="node-edit-note"
               value={editNote}
               onChange={(e) => setEditNote(e.target.value)}
+              placeholder="例如：新加坡线路 · 1C1G"
             />
           </Field>
+
+          <Disclosure title="高级选项" summary="公网 IP 覆写 · 日志级别 · 下载代理">
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              <Field label="公网 IPv4 覆写" htmlFor="node-edit-v4">
+                <Input
+                  id="node-edit-v4"
+                  value={editIpv4}
+                  onChange={(e) => setEditIpv4(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </Field>
+              <Field label="公网 IPv6 覆写" htmlFor="node-edit-v6">
+                <Input
+                  id="node-edit-v6"
+                  value={editIpv6}
+                  onChange={(e) => setEditIpv6(e.target.value)}
+                  className="font-mono text-xs"
+                />
+              </Field>
+            </div>
+
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              <Field label="核心日志级别" htmlFor="node-edit-log">
+                <Select
+                  id="node-edit-log"
+                  value={editLogLevel}
+                  onChange={(e) => setEditLogLevel(e.target.value)}
+                >
+                  <option value="trace">trace</option>
+                  <option value="debug">debug</option>
+                  <option value="info">info</option>
+                  <option value="warn">warn</option>
+                  <option value="error">error</option>
+                  <option value="fatal">fatal</option>
+                </Select>
+              </Field>
+
+              <Field
+                label="GitHub 加速代理（可选）"
+                htmlFor="node-edit-proxy"
+                hint="留空沿用主控全局设置"
+              >
+                <Input
+                  id="node-edit-proxy"
+                  value={editProxy}
+                  onChange={(e) => setEditProxy(e.target.value)}
+                  placeholder="https://ghfast.top/"
+                  className="font-mono text-xs"
+                />
+              </Field>
+            </div>
+          </Disclosure>
         </form>
       </Modal>
 

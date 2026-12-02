@@ -24,6 +24,7 @@ import { useToast } from "@/components/ui/Toast";
 import {
   Badge,
   Button,
+  Disclosure,
   Field,
   Input,
   Modal,
@@ -109,7 +110,7 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
   const [acmeStaging, setAcmeStaging] = useState(false);
 
   // Self-signed fields
-  const [ssName, setSsName] = useState("");
+  const [ssName, setSsName] = useState("self-signed");
   const [ssDomains, setSsDomains] = useState("www.bing.com");
   const [ssValidDays, setSsValidDays] = useState("3650");
 
@@ -162,7 +163,7 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
     setAliAccessKey("");
     setAliSecretKey("");
     setDnspodApiKey("");
-    setSsName("");
+    setSsName("self-signed");
     setSsDomains("www.bing.com");
     setSsValidDays("3650");
     setExtName("");
@@ -546,165 +547,172 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
         </div>
       </Panel>
 
-      {/* Reality Keypair & SNI Probe Toolbox */}
-      <div className="grid gap-5 lg:grid-cols-12">
-        <Panel
-          className="lg:col-span-6"
-          title="Reality X25519 密钥与 ShortID 生成器"
-          description="输出与 sing-box generate reality-keypair 完全一致的 RawURL Base64 格式"
-          actions={
-            <Button
-              variant="primary"
-              size="sm"
-              loading={generatingKeys}
-              onClick={() => void handleGenerateReality()}
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              生成新密钥对
-            </Button>
-          }
-        >
-          {keypair ? (
-            <div className="space-y-3">
-              {[
-                { key: "priv", label: "服务端私钥 (Private Key)", val: keypair.private_key },
-                { key: "pub", label: "客户端公钥 (Public Key)", val: keypair.public_key },
-                { key: "sid", label: "随机 Short ID (8 字节 Hex)", val: keypair.short_id },
-              ].map((row) => (
-                <div key={row.key}>
-                  <div className="mb-1 text-[11px] text-ink-muted">{row.label}</div>
-                  <div className="flex items-center gap-2">
-                    <code className="flex-1 truncate rounded border border-hairline bg-recessed px-2.5 py-1.5 font-mono text-xs text-ink">
-                      {row.val}
-                    </code>
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={() => void copyValue(`rk-${row.key}`, row.val, row.label)}
-                      aria-label={`复制${row.label}`}
-                    >
-                      {copiedKey === `rk-${row.key}` ? (
-                        <Check className="h-3.5 w-3.5 text-ok" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="flex flex-col items-center justify-center rounded-md border border-dashed border-hairline-strong bg-recessed py-9 text-center">
-              <FileKey2 className="h-6 w-6 text-ink-muted" />
-              <p className="mt-2 text-xs text-ink-secondary">
-                点击右上角按钮即时生成 X25519 公私钥对与 16 位 ShortID
-              </p>
-            </div>
-          )}
-        </Panel>
-
-        <Panel
-          className="lg:col-span-6"
-          title="Reality 目标伪装域名 (SNI) 探测"
-          description="从当前 VPS 本地发起 TLS 握手，检测目标是否支持 TLS 1.3 + HTTP/2"
-        >
-          <form onSubmit={(e) => void handleProbeReality(e)} className="space-y-3">
-            <div className="flex gap-2">
-              <Input
-                value={probeTarget}
-                onChange={(e) => setProbeTarget(e.target.value)}
-                placeholder="例如 www.microsoft.com:443"
-                className="flex-1 font-mono text-xs"
-              />
-              <Button type="submit" variant="secondary" size="md" loading={probing} disabled={nodeOffline}>
-                <Radar className="h-3.5 w-3.5" />
-                探测握手
+      {/* Collapsible Reality Developer Utilities */}
+      <Disclosure
+        title="Reality 调试工具"
+        summary="密钥生成与伪装域名探测（新建节点已自动生成，一般无需手动操作）"
+        defaultOpen={false}
+        className="bg-surface"
+      >
+        <div className="grid gap-5 lg:grid-cols-12">
+          <Panel
+            className="lg:col-span-6"
+            title="Reality 密钥与 ShortID 生成器"
+            description="生成 X25519 公私钥对与 16 位 ShortID"
+            actions={
+              <Button
+                variant="primary"
+                size="sm"
+                loading={generatingKeys}
+                onClick={() => void handleGenerateReality()}
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                生成新密钥对
               </Button>
-            </div>
+            }
+          >
+            {keypair ? (
+              <div className="space-y-3">
+                {[
+                  { key: "priv", label: "服务端私钥", val: keypair.private_key },
+                  { key: "pub", label: "客户端公钥", val: keypair.public_key },
+                  { key: "sid", label: "随机 Short ID", val: keypair.short_id },
+                ].map((row) => (
+                  <div key={row.key}>
+                    <div className="mb-1 text-[11px] text-ink-muted">{row.label}</div>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 truncate rounded border border-hairline bg-recessed px-2.5 py-1.5 font-mono text-xs text-ink">
+                        {row.val}
+                      </code>
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        onClick={() => void copyValue(`rk-${row.key}`, row.val, row.label)}
+                        aria-label={`复制${row.label}`}
+                      >
+                        {copiedKey === `rk-${row.key}` ? (
+                          <Check className="h-3.5 w-3.5 text-ok" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-col items-center justify-center rounded-md border border-dashed border-hairline-strong bg-recessed py-9 text-center">
+                <FileKey2 className="h-6 w-6 text-ink-muted" />
+                <p className="mt-2 text-xs text-ink-secondary">
+                  点击右上角按钮即时生成 X25519 公私钥对与 ShortID
+                </p>
+              </div>
+            )}
+          </Panel>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-ink-muted">常用预设:</span>
-              {REALITY_PRESETS.map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => void handleProbeReality(undefined, preset)}
-                  className="rounded border border-hairline bg-recessed px-2 py-0.5 font-mono text-[11px] text-ink-secondary hover:border-accent/50 hover:text-ink"
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-          </form>
-
-          {probeResult && (
-            <div
-              className={cn(
-                "mt-4 rounded-md border p-3.5 text-xs",
-                probeResult.reachable && probeResult.tls13 && probeResult.h2
-                  ? "border-ok/40 bg-ok/10"
-                  : probeResult.reachable
-                    ? "border-warn/45 bg-warn/10"
-                    : "border-danger/45 bg-danger/10",
-              )}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-medium text-ink">
-                  {probeResult.reachable && probeResult.tls13 && probeResult.h2 ? (
-                    <CheckCircle2 className="h-4 w-4 text-ok" />
-                  ) : (
-                    <XCircle
-                      className={cn(
-                        "h-4 w-4",
-                        probeResult.reachable ? "text-warn" : "text-danger",
-                      )}
-                    />
-                  )}
-                  <span className="font-mono">{probeResult.target}</span>
-                </div>
-                <div className="flex items-center gap-1.5 font-mono">
-                  <Badge tone={probeResult.tls13 ? "ok" : "danger"}>
-                    {probeResult.tls13 ? "TLS 1.3" : "非 TLS 1.3"}
-                  </Badge>
-                  <Badge tone={probeResult.h2 ? "ok" : "warn"}>
-                    {probeResult.h2 ? "H2" : "非 H2"}
-                  </Badge>
-                  {probeResult.reachable && (
-                    <Badge tone="neutral">{probeResult.latency_ms} ms</Badge>
-                  )}
-                </div>
+          <Panel
+            className="lg:col-span-6"
+            title="Reality 伪装域名探测"
+            description="从当前节点检测目标域名是否支持 TLS 1.3 + HTTP/2"
+          >
+            <form onSubmit={(e) => void handleProbeReality(e)} className="space-y-3">
+              <div className="flex gap-2">
+                <Input
+                  value={probeTarget}
+                  onChange={(e) => setProbeTarget(e.target.value)}
+                  placeholder="例如 www.microsoft.com:443"
+                  className="flex-1 font-mono text-xs"
+                />
+                <Button type="submit" variant="secondary" size="md" loading={probing} disabled={nodeOffline}>
+                  <Radar className="h-3.5 w-3.5" />
+                  探测握手
+                </Button>
               </div>
 
-              {probeResult.error ? (
-                <p className="mt-2 font-mono text-[11px] text-danger">{probeResult.error}</p>
-              ) : (
-                <dl className="mt-2.5 grid gap-1.5 border-t border-hairline/70 pt-2.5 text-[11px] sm:grid-cols-2">
-                  <div>
-                    <span className="text-ink-muted">证书主体: </span>
-                    <span className="font-mono text-ink">
-                      {probeResult.server_name || "-"}
-                    </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-ink-muted">常用预设:</span>
+                {REALITY_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => void handleProbeReality(undefined, preset)}
+                    className="rounded border border-hairline bg-recessed px-2 py-0.5 font-mono text-[11px] text-ink-secondary hover:border-accent/50 hover:text-ink"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </form>
+
+            {probeResult && (
+              <div
+                className={cn(
+                  "mt-4 rounded-md border p-3.5 text-xs",
+                  probeResult.reachable && probeResult.tls13 && probeResult.h2
+                    ? "border-ok/40 bg-ok/10"
+                    : probeResult.reachable
+                      ? "border-warn/45 bg-warn/10"
+                      : "border-danger/45 bg-danger/10",
+                )}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-medium text-ink">
+                    {probeResult.reachable && probeResult.tls13 && probeResult.h2 ? (
+                      <CheckCircle2 className="h-4 w-4 text-ok" />
+                    ) : (
+                      <XCircle
+                        className={cn(
+                          "h-4 w-4",
+                          probeResult.reachable ? "text-warn" : "text-danger",
+                        )}
+                      />
+                    )}
+                    <span className="font-mono">{probeResult.target}</span>
                   </div>
-                  <div>
-                    <span className="text-ink-muted">签发机构: </span>
-                    <span className="font-mono text-ink-secondary">
-                      {probeResult.issuer || "-"}
-                    </span>
+                  <div className="flex items-center gap-1.5 font-mono">
+                    <Badge tone={probeResult.tls13 ? "ok" : "danger"}>
+                      {probeResult.tls13 ? "TLS 1.3" : "非 TLS 1.3"}
+                    </Badge>
+                    <Badge tone={probeResult.h2 ? "ok" : "warn"}>
+                      {probeResult.h2 ? "H2" : "非 H2"}
+                    </Badge>
+                    {probeResult.reachable && (
+                      <Badge tone="neutral">{probeResult.latency_ms} ms</Badge>
+                    )}
                   </div>
-                  {probeResult.not_after && (
-                    <div className="sm:col-span-2">
-                      <span className="text-ink-muted">到期时间: </span>
-                      <span className="font-mono text-ink-secondary">
-                        {formatDateTime(probeResult.not_after)}
+                </div>
+
+                {probeResult.error ? (
+                  <p className="mt-2 font-mono text-[11px] text-danger">{probeResult.error}</p>
+                ) : (
+                  <dl className="mt-2.5 grid gap-1.5 border-t border-hairline/70 pt-2.5 text-[11px] sm:grid-cols-2">
+                    <div>
+                      <span className="text-ink-muted">证书主体: </span>
+                      <span className="font-mono text-ink">
+                        {probeResult.server_name || "-"}
                       </span>
                     </div>
-                  )}
-                </dl>
-              )}
-            </div>
-          )}
-        </Panel>
-      </div>
+                    <div>
+                      <span className="text-ink-muted">签发机构: </span>
+                      <span className="font-mono text-ink-secondary">
+                        {probeResult.issuer || "-"}
+                      </span>
+                    </div>
+                    {probeResult.not_after && (
+                      <div className="sm:col-span-2">
+                        <span className="text-ink-muted">到期时间: </span>
+                        <span className="font-mono text-ink-secondary">
+                          {formatDateTime(probeResult.not_after)}
+                        </span>
+                      </div>
+                    )}
+                  </dl>
+                )}
+              </div>
+            )}
+          </Panel>
+        </div>
+      </Disclosure>
 
       {/* Create Certificate Modal */}
       <Modal
@@ -858,40 +866,19 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
                   </div>
 
                   {dnsProvider === "cloudflare" && (
-                    <div className="space-y-3">
-                      <Field
-                        label="DNS API Token（推荐，Zone:DNS:Edit 权限）"
-                        htmlFor="cf-token"
-                      >
-                        <Input
-                          id="cf-token"
-                          type="password"
-                          value={cfToken}
-                          onChange={(e) => setCfToken(e.target.value)}
-                          placeholder="输入 Cloudflare Scoped API Token"
-                          className="font-mono"
-                        />
-                      </Field>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <Field label="或 Global API Email（可选）" htmlFor="cf-email">
-                          <Input
-                            id="cf-email"
-                            value={cfEmail}
-                            onChange={(e) => setCfEmail(e.target.value)}
-                            placeholder="留空优先使用 Token"
-                          />
-                        </Field>
-                        <Field label="Global API Key（可选）" htmlFor="cf-key">
-                          <Input
-                            id="cf-key"
-                            type="password"
-                            value={cfApiKey}
-                            onChange={(e) => setCfApiKey(e.target.value)}
-                            className="font-mono"
-                          />
-                        </Field>
-                      </div>
-                    </div>
+                    <Field
+                      label="Cloudflare DNS API Token（需 Zone:DNS:Edit 权限）"
+                      htmlFor="cf-token"
+                    >
+                      <Input
+                        id="cf-token"
+                        type="password"
+                        value={cfToken}
+                        onChange={(e) => setCfToken(e.target.value)}
+                        placeholder="输入 Cloudflare API Token"
+                        className="font-mono text-xs"
+                      />
+                    </Field>
                   )}
 
                   {dnsProvider === "alidns" && (
@@ -901,7 +888,7 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
                           id="ali-ak"
                           value={aliAccessKey}
                           onChange={(e) => setAliAccessKey(e.target.value)}
-                          className="font-mono"
+                          className="font-mono text-xs"
                           required
                         />
                       </Field>
@@ -911,7 +898,7 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
                           type="password"
                           value={aliSecretKey}
                           onChange={(e) => setAliSecretKey(e.target.value)}
-                          className="font-mono"
+                          className="font-mono text-xs"
                           required
                         />
                       </Field>
@@ -930,7 +917,7 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
                         value={dnspodApiKey}
                         onChange={(e) => setDnspodApiKey(e.target.value)}
                         placeholder="123456,abcdef0123456789..."
-                        className="font-mono"
+                        className="font-mono text-xs"
                         required
                       />
                     </Field>
@@ -938,66 +925,110 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-hairline bg-recessed px-3.5 py-2.5 text-xs">
-                <label className="flex items-center gap-2.5">
-                  <Switch
-                    checked={acmeAutoRenew}
-                    onChange={setAcmeAutoRenew}
-                    label="开启到期前 30 天自动续期"
-                  />
-                  <span className="text-ink">剩余不足 30 天自动无感续期</span>
-                </label>
+              <div className="flex items-center justify-between rounded-md border border-hairline bg-recessed px-3.5 py-2.5 text-xs">
+                <span className="text-ink">到期前 30 天自动无感续期</span>
+                <Switch
+                  checked={acmeAutoRenew}
+                  onChange={setAcmeAutoRenew}
+                  label="开启到期前 30 天自动续期"
+                />
+              </div>
 
-                <label className="flex items-center gap-2.5">
+              <Disclosure
+                title="高级选项"
+                summary={
+                  acmeChallenge === "dns01" && dnsProvider === "cloudflare"
+                    ? "Staging 测试环境 · Cloudflare Global API Key"
+                    : "Let's Encrypt Staging 测试环境"
+                }
+              >
+                {acmeChallenge === "dns01" && dnsProvider === "cloudflare" && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Field label="Global API Email（备选）" htmlFor="cf-email">
+                      <Input
+                        id="cf-email"
+                        value={cfEmail}
+                        onChange={(e) => setCfEmail(e.target.value)}
+                        placeholder="留空优先使用 API Token"
+                        className="text-xs"
+                      />
+                    </Field>
+                    <Field label="Global API Key（备选）" htmlFor="cf-key">
+                      <Input
+                        id="cf-key"
+                        type="password"
+                        value={cfApiKey}
+                        onChange={(e) => setCfApiKey(e.target.value)}
+                        className="font-mono text-xs"
+                      />
+                    </Field>
+                  </div>
+                )}
+
+                <label className="flex items-center justify-between gap-3 rounded-md border border-hairline bg-surface px-3 py-2 text-xs">
+                  <div>
+                    <div className="font-medium text-ink">使用 Let's Encrypt Staging 测试环境</div>
+                    <div className="text-[11px] text-ink-muted">
+                      仅用于调试验证，签发证书不被浏览器信任
+                    </div>
+                  </div>
                   <Switch
                     checked={acmeStaging}
                     onChange={setAcmeStaging}
                     label="使用 Let's Encrypt Staging 测试环境"
                   />
-                  <span className="text-ink-secondary">Let's Encrypt Staging 测试</span>
                 </label>
-              </div>
+              </Disclosure>
             </>
           )}
 
           {createTab === "self_signed" && (
             <>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="证书名称" htmlFor="ss-name">
-                  <Input
-                    id="ss-name"
-                    value={ssName}
-                    onChange={(e) => setSsName(e.target.value)}
-                    placeholder="hy2-self-signed"
-                    required
-                  />
-                </Field>
-                <Field label="有效天数" htmlFor="ss-days">
-                  <Input
-                    id="ss-days"
-                    type="number"
-                    min={1}
-                    max={7300}
-                    value={ssValidDays}
-                    onChange={(e) => setSsValidDays(e.target.value)}
-                    className="font-mono"
-                  />
-                </Field>
-              </div>
-
               <Field
-                label="绑定域名或公网 IP (SAN)"
-                htmlFor="ss-domains"
-                hint="多个条目用逗号分隔；默认 www.bing.com（仅作 TLS SNI，订阅连接自动使用节点公网 IP）"
+                label="证书名称"
+                htmlFor="ss-name"
+                hint="默认生成 10 年期自签证书（伪装 SNI 默认 www.bing.com），可直接用于 Hysteria2 / AnyTLS"
               >
                 <Input
-                  id="ss-domains"
-                  value={ssDomains}
-                  onChange={(e) => setSsDomains(e.target.value)}
-                  placeholder="www.bing.com"
-                  className="font-mono"
+                  id="ss-name"
+                  value={ssName}
+                  onChange={(e) => setSsName(e.target.value)}
+                  placeholder="self-signed"
+                  required
                 />
               </Field>
+
+              <Disclosure
+                title="高级选项"
+                summary={`有效期 ${ssValidDays || "3650"} 天 · ${ssDomains.trim() || "www.bing.com"}`}
+              >
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <Field label="有效天数" htmlFor="ss-days">
+                    <Input
+                      id="ss-days"
+                      type="number"
+                      min={1}
+                      max={7300}
+                      value={ssValidDays}
+                      onChange={(e) => setSsValidDays(e.target.value)}
+                      className="font-mono text-xs"
+                    />
+                  </Field>
+                  <Field
+                    label="绑定域名或 IP"
+                    htmlFor="ss-domains"
+                    hint="多个条目用逗号分隔，默认 www.bing.com"
+                  >
+                    <Input
+                      id="ss-domains"
+                      value={ssDomains}
+                      onChange={(e) => setSsDomains(e.target.value)}
+                      placeholder="www.bing.com"
+                      className="font-mono text-xs"
+                    />
+                  </Field>
+                </div>
+              </Disclosure>
             </>
           )}
 

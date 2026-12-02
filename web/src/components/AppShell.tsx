@@ -61,19 +61,27 @@ interface NavItem {
 }
 
 export const MASTER_NAV_ITEMS: NavItem[] = [
-  { route: "/", label: "集群与节点", icon: Server },
-  { route: "/members", label: "成员管理", icon: Users },
+  { route: "/", label: "集群节点", icon: Server },
   { route: "/subscriptions", label: "远端同步", icon: CloudUpload },
-  { route: "/settings", label: "安全与设置", icon: Settings },
+  { route: "/members", label: "成员管理", icon: Users },
+  { route: "/settings", label: "系统设置", icon: Settings },
+];
+
+export const NODE_CORE_NAV_ITEMS: NavItem[] = [
+  { route: "/node/dashboard", label: "节点概览", icon: Activity },
+  { route: "/inbounds", label: "入站节点", icon: Radio },
+  { route: "/core", label: "核心与日志", icon: Cpu },
+];
+
+export const NODE_MORE_NAV_ITEMS: NavItem[] = [
+  { route: "/certs", label: "证书管理", icon: Shield },
+  { route: "/routing", label: "出站与分流", icon: GitBranch },
+  { route: "/connections", label: "活跃连接", icon: Network },
 ];
 
 export const NODE_NAV_ITEMS: NavItem[] = [
-  { route: "/node/dashboard", label: "节点仪表盘", icon: Activity },
-  { route: "/inbounds", label: "入站节点", icon: Radio },
-  { route: "/certs", label: "证书中心", icon: Shield },
-  { route: "/routing", label: "出站与分流", icon: GitBranch },
-  { route: "/core", label: "核心与日志", icon: Cpu },
-  { route: "/connections", label: "活跃连接", icon: Network },
+  ...NODE_CORE_NAV_ITEMS,
+  ...NODE_MORE_NAV_ITEMS,
 ];
 
 const MASTER_ROUTE_SET: ReadonlySet<AppRoute> = new Set([
@@ -83,18 +91,24 @@ const MASTER_ROUTE_SET: ReadonlySet<AppRoute> = new Set([
   "/settings",
 ]);
 
+const NODE_MORE_ROUTE_SET: ReadonlySet<AppRoute> = new Set([
+  "/certs",
+  "/routing",
+  "/connections",
+]);
+
 export function getViewMode(route: AppRoute): ViewMode {
   return MASTER_ROUTE_SET.has(route) ? "master" : "node";
 }
 
 const ROUTE_TITLES: Record<AppRoute, string> = {
-  "/": "集群与节点",
+  "/": "集群节点",
   "/members": "成员管理",
   "/subscriptions": "远端同步",
-  "/settings": "安全与设置",
-  "/node/dashboard": "节点仪表盘",
+  "/settings": "系统设置",
+  "/node/dashboard": "节点概览",
   "/inbounds": "入站节点",
-  "/certs": "证书中心",
+  "/certs": "证书管理",
   "/routing": "出站与分流",
   "/core": "核心与日志",
   "/connections": "活跃连接",
@@ -120,6 +134,9 @@ export function AppShell({
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [nodeMenuOpen, setNodeMenuOpen] = useState(false);
+  const [moreExpanded, setMoreExpanded] = useState<boolean>(() =>
+    NODE_MORE_ROUTE_SET.has(route),
+  );
   const [fallbackVersion, setFallbackVersion] = useState("");
   const [updateCheck, setUpdateCheck] = useState<PanelUpdateCheckResult | null>(() =>
     readCachedUpdateCheck(),
@@ -133,8 +150,13 @@ export function AppShell({
   const { nodes, activeNode, activeNodeId, setActiveNodeId } = useNode();
 
   const viewMode = getViewMode(route);
-  const navItems = viewMode === "master" ? MASTER_NAV_ITEMS : NODE_NAV_ITEMS;
   const displayVersion = formatVersionTag(status?.panel_version || fallbackVersion);
+
+  useEffect(() => {
+    if (NODE_MORE_ROUTE_SET.has(route)) {
+      setMoreExpanded(true);
+    }
+  }, [route]);
 
   useEffect(() => {
     if (status?.panel_version) return;
@@ -439,47 +461,155 @@ export function AppShell({
 
       {/* Navigation list (strictly separated by viewMode) */}
       <nav
-        className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4"
+        className="flex-1 space-y-4 overflow-y-auto px-2.5 py-4"
         aria-label={viewMode === "master" ? "主控集群导航" : "节点控制导航"}
       >
-        <div>
-          {!isCompact && (
-            <div className="mb-1.5 px-2.5 text-[11px] font-medium text-ink-muted">
-              {viewMode === "master" ? "主控集群" : "节点控制"}
-            </div>
-          )}
-          <div className="space-y-0.5">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = route === item.route;
-              return (
-                <button
-                  key={item.route}
-                  type="button"
-                  onClick={() => handleSelect(item.route)}
-                  title={isCompact ? item.label : undefined}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors",
-                    isCompact && "justify-center px-0",
-                    active
-                      ? "bg-accent-muted font-medium text-accent"
-                      : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
-                  )}
-                >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <Icon className="h-4 w-4 shrink-0" />
-                    {!isCompact && <span className="truncate">{item.label}</span>}
-                  </span>
-                  {!isCompact && item.route === "/" && nodes.length > 0 && (
-                    <span className="rounded border border-hairline bg-recessed px-1.5 py-0.2 font-mono text-[10px] text-ink-secondary tabular-nums">
-                      {onlineCount}/{nodes.length}
+        {viewMode === "master" ? (
+          <div>
+            {!isCompact && (
+              <div className="mb-1.5 px-2.5 text-[11px] font-medium text-ink-muted">
+                主控集群
+              </div>
+            )}
+            <div className="space-y-0.5">
+              {MASTER_NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = route === item.route;
+                return (
+                  <button
+                    key={item.route}
+                    type="button"
+                    onClick={() => handleSelect(item.route)}
+                    title={isCompact ? item.label : undefined}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors",
+                      isCompact && "justify-center px-0",
+                      active
+                        ? "bg-accent-muted font-medium text-accent"
+                        : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
+                    )}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {!isCompact && <span className="truncate">{item.label}</span>}
                     </span>
-                  )}
-                </button>
-              );
-            })}
+                    {!isCompact && item.route === "/" && nodes.length > 0 && (
+                      <span className="rounded border border-hairline bg-recessed px-1.5 py-0.2 font-mono text-[10px] text-ink-secondary tabular-nums">
+                        {onlineCount}/{nodes.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        ) : (
+          <>
+            <div>
+              {!isCompact && (
+                <div className="mb-1.5 px-2.5 text-[11px] font-medium text-ink-muted">
+                  节点控制
+                </div>
+              )}
+              <div className="space-y-0.5">
+                {NODE_CORE_NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = route === item.route;
+                  return (
+                    <button
+                      key={item.route}
+                      type="button"
+                      onClick={() => handleSelect(item.route)}
+                      title={isCompact ? item.label : undefined}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors",
+                        isCompact && "justify-center px-0",
+                        active
+                          ? "bg-accent-muted font-medium text-accent"
+                          : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
+                      )}
+                    >
+                      <span className="flex items-center gap-2.5 truncate">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {!isCompact && <span className="truncate">{item.label}</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Secondary Node Controls: Collapsible "更多管理" */}
+            <div>
+              {isCompact ? (
+                <div className="my-2 border-t border-hairline pt-2 space-y-0.5">
+                  {NODE_MORE_NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const active = route === item.route;
+                    return (
+                      <button
+                        key={item.route}
+                        type="button"
+                        onClick={() => handleSelect(item.route)}
+                        title={item.label}
+                        className={cn(
+                          "flex w-full items-center justify-center rounded-md py-2 text-sm transition-colors",
+                          active
+                            ? "bg-accent-muted font-medium text-accent"
+                            : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
+                        )}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="border-t border-hairline pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setMoreExpanded((o) => !o)}
+                    aria-expanded={moreExpanded}
+                    className="mb-1 flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-hover/60 hover:text-ink-secondary"
+                  >
+                    <span>更多管理</span>
+                    <ChevronRight
+                      className={cn(
+                        "h-3.5 w-3.5 transition-transform duration-150",
+                        moreExpanded && "rotate-90",
+                      )}
+                    />
+                  </button>
+
+                  {moreExpanded && (
+                    <div className="space-y-0.5">
+                      {NODE_MORE_NAV_ITEMS.map((item) => {
+                        const Icon = item.icon;
+                        const active = route === item.route;
+                        return (
+                          <button
+                            key={item.route}
+                            type="button"
+                            onClick={() => handleSelect(item.route)}
+                            className={cn(
+                              "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors",
+                              active
+                                ? "bg-accent-muted font-medium text-accent"
+                                : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
+                            )}
+                          >
+                            <Icon className="h-4 w-4 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </nav>
 
       {/* Footer account strip */}

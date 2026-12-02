@@ -22,7 +22,15 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { useNode } from "@/contexts/NodeContext";
 import { useToast } from "@/components/ui/Toast";
-import { Badge, Button, Field, Input, Panel, Select } from "@/components/ui/primitives";
+import {
+  Badge,
+  Button,
+  Disclosure,
+  Field,
+  Input,
+  Panel,
+  Select,
+} from "@/components/ui/primitives";
 import { QrCode } from "@/components/QrCode";
 import { BackupRecoverySection } from "@/components/BackupRecoverySection";
 import { PanelUpgradeModal } from "@/components/PanelUpgradeModal";
@@ -367,34 +375,20 @@ export function SettingsPage() {
         </div>
       </Panel>
 
-      {/* Instance, Security Path & Network Settings */}
+      {/* Basic Panel Settings + Collapsible Advanced Network/System Options */}
       <Panel
-        title="实例标识与安全入口配置"
-        description="动态修改安全访问路径后将立即生效并自动重定向当前浏览器"
+        title="基础面板设置"
+        description="修改安全访问路径后将立即生效并自动重定向当前浏览器"
       >
         {loading ? (
           <div className="py-8 text-center text-xs text-ink-muted">正在加载配置...</div>
         ) : (
           <form onSubmit={handleSaveSettings} className="space-y-4">
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <div className="grid gap-4 md:grid-cols-3">
               <Field
-                label="实例标识 (instance_id)"
-                htmlFor="set-instance-id"
-                hint="用于 Gist / Sub-Store 多机同步区分当前节点"
-              >
-                <Input
-                  id="set-instance-id"
-                  value={instanceId}
-                  onChange={(e) => setInstanceId(e.target.value)}
-                  placeholder="jp-tokyo-1"
-                  className="font-mono"
-                />
-              </Field>
-
-              <Field
-                label="安全访问路径 (Web Base Path)"
+                label="安全访问路径"
                 htmlFor="set-base-path"
-                hint="保存后立刻切换路由，旧路径将返回无指纹 404"
+                hint="保存后立刻切换入口，旧路径返回 404"
               >
                 <Input
                   id="set-base-path"
@@ -406,9 +400,9 @@ export function SettingsPage() {
               </Field>
 
               <Field
-                label="监听端口 (Listen Port)"
+                label="监听端口"
                 htmlFor="set-listen-port"
-                hint="修改端口后需重启面板服务或通过 CLI 生效"
+                hint="修改端口后需重启面板服务生效"
               >
                 <Input
                   id="set-listen-port"
@@ -423,9 +417,9 @@ export function SettingsPage() {
               </Field>
 
               <Field
-                label="公网 IPv4 覆写"
+                label="公网 IPv4"
                 htmlFor="set-ipv4"
-                hint="留空时自动探测宿主机公网 IPv4；也可点击右侧立即探测"
+                hint="用于客户端节点连接地址，可点击右侧探测"
               >
                 <div className="flex items-center gap-2">
                   <Input
@@ -449,75 +443,96 @@ export function SettingsPage() {
                   </Button>
                 </div>
               </Field>
-
-              <Field
-                label="公网 IPv6 覆写"
-                htmlFor="set-ipv6"
-                hint="留空时自动探测宿主机公网 IPv6"
-              >
-                <Input
-                  id="set-ipv6"
-                  value={publicIpv6}
-                  onChange={(e) => setPublicIpv6(e.target.value)}
-                  placeholder="自动探测"
-                  className="font-mono"
-                />
-              </Field>
-
-              <Field
-                label="核心默认日志级别"
-                htmlFor="set-log-level"
-                hint="写入编译后的 sing-box config.json"
-              >
-                <Select
-                  id="set-log-level"
-                  value={logLevel}
-                  onChange={(e) => setLogLevel(e.target.value)}
-                >
-                  <option value="trace">trace</option>
-                  <option value="debug">debug</option>
-                  <option value="info">info</option>
-                  <option value="warn">warn</option>
-                  <option value="error">error</option>
-                  <option value="fatal">fatal</option>
-                </Select>
-              </Field>
             </div>
 
-            <div className="grid gap-4 md:grid-cols-2">
-              <Field
-                label="GitHub 下载加速代理 (GitHub Proxy)"
-                htmlFor="set-github-proxy"
-                hint="可选，用于加速拉取 sing-box Release 二进制（例如 https://ghfast.top/）"
-              >
-                <Input
-                  id="set-github-proxy"
-                  value={githubProxy}
-                  onChange={(e) => setGithubProxy(e.target.value)}
-                  placeholder="https://ghfast.top/"
-                  className="font-mono"
-                />
-              </Field>
-
-              <Field
-                label="面板原生 HTTPS 证书 (panel_cert_id)"
-                htmlFor="set-panel-cert"
-                hint="绑定来自「证书中心」的域名证书以启用面板原生 TLS；切换 HTTP/HTTPS 后需重启生效"
-              >
-                <Select
-                  id="set-panel-cert"
-                  value={panelCertId}
-                  onChange={(e) => setPanelCertId(e.target.value)}
+            <Disclosure
+              title="高级网络与系统参数"
+              summary={`实例 ${instanceId || "默认"} · 日志 ${logLevel}${panelCertId !== "0" ? " · 已启 HTTPS" : ""}${githubProxy.trim() ? " · 已配代理" : ""}`}
+            >
+              <div className="grid gap-4 md:grid-cols-3">
+                <Field
+                  label="实例标识"
+                  htmlFor="set-instance-id"
+                  hint="用于远端多机同步区分当前主控"
                 >
-                  <option value="0">禁用 HTTPS（仅 HTTP 监听）</option>
-                  {certificates.map((cert) => (
-                    <option key={cert.id} value={String(cert.id)}>
-                      #{cert.id} {cert.name} — {(cert.domains || []).join(", ") || cert.type}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
+                  <Input
+                    id="set-instance-id"
+                    value={instanceId}
+                    onChange={(e) => setInstanceId(e.target.value)}
+                    placeholder="jp-tokyo-1"
+                    className="font-mono text-xs"
+                  />
+                </Field>
+
+                <Field
+                  label="公网 IPv6"
+                  htmlFor="set-ipv6"
+                  hint="留空时自动探测宿主机公网 IPv6"
+                >
+                  <Input
+                    id="set-ipv6"
+                    value={publicIpv6}
+                    onChange={(e) => setPublicIpv6(e.target.value)}
+                    placeholder="自动探测"
+                    className="font-mono text-xs"
+                  />
+                </Field>
+
+                <Field
+                  label="核心日志级别"
+                  htmlFor="set-log-level"
+                  hint="控制 sing-box 核心日志输出粒度"
+                >
+                  <Select
+                    id="set-log-level"
+                    value={logLevel}
+                    onChange={(e) => setLogLevel(e.target.value)}
+                  >
+                    <option value="trace">trace</option>
+                    <option value="debug">debug</option>
+                    <option value="info">info</option>
+                    <option value="warn">warn</option>
+                    <option value="error">error</option>
+                    <option value="fatal">fatal</option>
+                  </Select>
+                </Field>
+              </div>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <Field
+                  label="GitHub 下载加速代理"
+                  htmlFor="set-github-proxy"
+                  hint="可选，用于加速拉取核心与面板更新（如 https://ghfast.top/）"
+                >
+                  <Input
+                    id="set-github-proxy"
+                    value={githubProxy}
+                    onChange={(e) => setGithubProxy(e.target.value)}
+                    placeholder="https://ghfast.top/"
+                    className="font-mono text-xs"
+                  />
+                </Field>
+
+                <Field
+                  label="面板原生 HTTPS 证书"
+                  htmlFor="set-panel-cert"
+                  hint="绑定域名证书以启用面板原生 HTTPS；切换后需重启生效"
+                >
+                  <Select
+                    id="set-panel-cert"
+                    value={panelCertId}
+                    onChange={(e) => setPanelCertId(e.target.value)}
+                  >
+                    <option value="0">禁用 HTTPS（仅 HTTP 监听）</option>
+                    {certificates.map((cert) => (
+                      <option key={cert.id} value={String(cert.id)}>
+                        #{cert.id} {cert.name} — {(cert.domains || []).join(", ") || cert.type}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+            </Disclosure>
 
             <div className="flex justify-end border-t border-hairline pt-4">
               <Button type="submit" variant="primary" loading={savingSettings}>

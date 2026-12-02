@@ -367,8 +367,8 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
       </div>
 
       <Panel
-        title="多协议入站节点栈"
-        description="支持 VLESS Reality/Vision、Hysteria2、TUIC v5、AnyTLS、Snell v5、SS-2022、Trojan、ShadowTLS v3 与端口转发"
+        title="入站节点列表"
+        description="支持 VLESS Reality、Hysteria2、Snell v5、AnyTLS、SS-2022 等协议，创建后自动热重载生效"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -469,14 +469,9 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
                             onChange={() => void handleToggle(ib)}
                             label={`切换入站 ${ib.name}`}
                           />
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <StatusDot state={ib.enabled ? "ok" : "idle"} />
-                              <span className="font-medium text-ink">{ib.name}</span>
-                            </div>
-                            <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
-                              tag: {ib.tag}
-                            </div>
+                          <div className="flex items-center gap-2">
+                            <StatusDot state={ib.enabled ? "ok" : "idle"} />
+                            <span className="font-medium text-ink">{ib.name}</span>
                           </div>
                         </div>
                       </td>

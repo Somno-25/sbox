@@ -1,5 +1,5 @@
-import React, { useEffect } from "react";
-import { Loader2, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { ChevronRight, Loader2, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 
 type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger";
@@ -336,6 +336,78 @@ export function Modal({
           </footer>
         )}
       </div>
+    </div>
+  );
+}
+
+export interface DisclosureProps {
+  title?: string;
+  summary?: string;
+  badge?: string;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: React.ReactNode;
+  className?: string;
+}
+
+export function Disclosure({
+  title = "高级选项",
+  summary,
+  badge,
+  defaultOpen = false,
+  open,
+  onOpenChange,
+  children,
+  className,
+}: DisclosureProps) {
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const isControlled = open !== undefined;
+  const isOpen = isControlled ? open : internalOpen;
+
+  const handleToggle = () => {
+    const next = !isOpen;
+    if (!isControlled) {
+      setInternalOpen(next);
+    }
+    onOpenChange?.(next);
+  };
+
+  return (
+    <div
+      className={cn(
+        "overflow-hidden rounded-md border border-hairline bg-recessed/50",
+        className,
+      )}
+    >
+      <button
+        type="button"
+        onClick={handleToggle}
+        aria-expanded={isOpen}
+        className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-hover/50"
+      >
+        <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-ink">
+          <ChevronRight
+            className={cn(
+              "h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform duration-150",
+              isOpen && "rotate-90 text-accent",
+            )}
+          />
+          <span className="truncate">{title}</span>
+          {badge && <Badge tone="accent">{badge}</Badge>}
+        </span>
+        {summary && (
+          <span className="min-w-0 truncate text-right text-[11px] font-normal text-ink-muted">
+            {summary}
+          </span>
+        )}
+      </button>
+
+      {isOpen && (
+        <div className="space-y-4 border-t border-hairline px-3.5 py-3.5">
+          {children}
+        </div>
+      )}
     </div>
   );
 }

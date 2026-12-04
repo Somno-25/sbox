@@ -226,6 +226,11 @@ func (s *Server) validateInboundCandidate(ctx context.Context, ib model.Inbound)
 		if c.NodeID != nodeID {
 			return fmt.Errorf("referenced certificate belongs to node %d, not node %d", c.NodeID, nodeID)
 		}
+		if !node.IsLocal && nodeDataDir == "" && c.Type == "self_signed" && c.CertPEM != "" && c.KeyPEM != "" {
+			// Validate with relative paths until the agent reports its data directory.
+			// These paths are only used to compile the candidate and are never saved.
+			nodeDataDir = "."
+		}
 		certByID[c.ID] = *c
 	}
 

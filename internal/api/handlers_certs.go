@@ -69,6 +69,46 @@ func applyCertBundleToRecord(rec *model.Certificate, bundle *cluster.CertFileBun
 	}
 }
 
+// generateOfflineSelfSignedCert creates a self-signed key pair on the panel for an
+// offline node. Only PEM bytes and certificate metadata are returned: the panel-local
+// file paths are discarded so they can never leak into a remote node's config. The
+// agent writes the PEMs into <nodeDataDir>/certs/cert-<id>/ when it reconnects, and
+// buildInboundSpec derives the matching node-local paths from the node's dataDir.
+func generateOfflineSelfSignedCert(domains []string, validDays int) (*cluster.CertFileBundle, error) {
+	dir, err := os.MkdirTemp("", "sbox-panel-offline-cert-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temporary cert dir: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	info, err := cert.GenerateSelfSigned(cert.SelfSignedOptions{
+		CertDir:   dir,
+		Domains:   domains,
+		ValidDays: validDays,
+	})
+	if err != nil {
+		return nil, err
+	}
+	certPEM, err := os.ReadFile(info.CertPath)
+	if err != nil {
+		return nil, fmt.Errorf("read generated certificate: %w", err)
+	}
+	keyPEM, err := os.ReadFile(info.KeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("read generated private key: %w", err)
+	}
+
+	// Strip panel-local paths before the metadata reaches the record.
+	safeInfo := *info
+	safeInfo.CertPath = ""
+	safeInfo.KeyPath = ""
+	return &cluster.CertFileBundle{
+		CertPEM: certPEM,
+		KeyPEM:  keyPEM,
+		Info:    &safeInfo,
+	}, nil
+}
+
 func (s *Server) handleCreateSelfSignedCert(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req struct {
@@ -97,9 +137,23 @@ func (s *Server) handleCreateSelfSignedCert(w http.ResponseWriter, r *http.Reque
 		nodeID = parseNodeIDQuery(r, 1, false)
 	}
 
-	ctrl, _, ok := s.resolveOnlineController(w, ctx, nodeID)
-	if !ok {
+	_, err := s.store.GetNode(ctx, nodeID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "node not found")
 		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load node")
+		return
+	}
+
+	// Online nodes still delegate generation to their controller. Offline nodes are
+	// served locally so saving an inbound is not blocked by an unavailable agent.
+	var ctrl cluster.NodeController
+	if s.hub != nil {
+		if c, ok := s.hub.Get(nodeID); ok && c.IsOnline() {
+			ctrl = c
+		}
 	}
 
 	rec := &model.Certificate{
@@ -114,10 +168,19 @@ func (s *Server) handleCreateSelfSignedCert(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	bundle, err := ctrl.GenerateSelfSigned(ctx, rec.ID, req.Domains, req.ValidDays)
+	var bundle *cluster.CertFileBundle
+	if ctrl != nil {
+		bundle, err = ctrl.GenerateSelfSigned(ctx, rec.ID, req.Domains, req.ValidDays)
+	} else {
+		bundle, err = generateOfflineSelfSignedCert(req.Domains, req.ValidDays)
+	}
 	if err != nil {
 		_ = s.store.DeleteCertificate(ctx, rec.ID)
-		writeError(w, http.StatusBadRequest, "generate self-signed certificate failed: "+err.Error())
+		if ctrl != nil {
+			writeError(w, http.StatusBadRequest, "generate self-signed certificate failed: "+err.Error())
+		} else {
+			writeError(w, http.StatusInternalServerError, "generate self-signed certificate on panel failed: "+err.Error())
+		}
 		return
 	}
 
@@ -129,7 +192,11 @@ func (s *Server) handleCreateSelfSignedCert(w http.ResponseWriter, r *http.Reque
 
 	s.TriggerAutoSync()
 	if s.telemetry != nil {
-		s.telemetry.PublishLog("info", "panel", fmt.Sprintf("generated self-signed certificate %q on node %d (%s)", rec.Name, nodeID, strings.Join(rec.Domains, ",")))
+		if ctrl != nil {
+			s.telemetry.PublishLog("info", "panel", fmt.Sprintf("generated self-signed certificate %q on node %d (%s)", rec.Name, nodeID, strings.Join(rec.Domains, ",")))
+		} else {
+			s.telemetry.PublishLog("info", "panel", fmt.Sprintf("generated self-signed certificate %q on panel for offline node %d (%s)", rec.Name, nodeID, strings.Join(rec.Domains, ",")))
+		}
 	}
 	writeJSON(w, http.StatusCreated, rec)
 }

@@ -5,6 +5,38 @@ export interface AuthStatusResponse {
   totp_enabled: boolean;
   base_path: string;
   panel_version?: string;
+  password_login_disabled?: boolean;
+  has_access_key?: boolean;
+  passkey_count?: number;
+}
+
+export interface PasskeyItem {
+  id: string;
+  name: string;
+  alg: number;
+  transports?: string[];
+  created_at: string;
+  last_used_at?: string;
+}
+
+export interface PasskeyStatusResponse {
+  access_key_configured: boolean;
+  access_key_hint: string;
+  password_login_disabled: boolean;
+  passkeys: PasskeyItem[];
+}
+
+export interface GenerateAccessKeyResponse {
+  access_key: string;
+  hint: string;
+}
+
+export interface EnablePanelSelfSignedHTTPSResponse {
+  ok: boolean;
+  cert_id: number;
+  domains: string[];
+  restarting: boolean;
+  https_url: string;
 }
 
 export interface PanelVersionInfo {
@@ -307,6 +339,7 @@ export interface SettingsData {
   log_level: string;
   totp_enabled: boolean;
   panel_cert_id: number;
+  public_sub_enabled?: boolean;
 }
 
 export interface SettingsUpdateRequest {
@@ -318,6 +351,7 @@ export interface SettingsUpdateRequest {
   github_proxy?: string;
   log_level?: string;
   panel_cert_id?: number;
+  public_sub_enabled?: boolean;
 }
 
 export interface DetectPublicIPResponse {

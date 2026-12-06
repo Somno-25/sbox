@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/sbox-panel/sbox-panel/internal/auth"
 	"github.com/sbox-panel/sbox-panel/internal/model"
 	"github.com/sbox-panel/sbox-panel/internal/store"
 	"github.com/sbox-panel/sbox-panel/internal/subgen"
@@ -346,6 +347,7 @@ func fetchCustomTemplate(ctx context.Context, rawURL, proxyURL string) (string, 
 	}
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = auth.SafeOutboundDialContext(10 * time.Second)
 	if p := strings.TrimSpace(proxyURL); p != "" {
 		if strings.Contains(p, "{url}") {
 			targetURL = strings.ReplaceAll(p, "{url}", targetURL)

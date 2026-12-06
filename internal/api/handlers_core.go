@@ -960,14 +960,15 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		InstanceID  *string `json:"instance_id"`
-		WebBasePath *string `json:"web_base_path"`
-		ListenPort  *int    `json:"listen_port"`
-		PublicIPv4  *string `json:"public_ipv4"`
-		PublicIPv6  *string `json:"public_ipv6"`
-		GithubProxy *string `json:"github_proxy"`
-		LogLevel    *string `json:"log_level"`
-		PanelCertID *int64  `json:"panel_cert_id"`
+		InstanceID       *string `json:"instance_id"`
+		WebBasePath      *string `json:"web_base_path"`
+		ListenPort       *int    `json:"listen_port"`
+		PublicIPv4       *string `json:"public_ipv4"`
+		PublicIPv6       *string `json:"public_ipv6"`
+		GithubProxy      *string `json:"github_proxy"`
+		LogLevel         *string `json:"log_level"`
+		PanelCertID      *int64  `json:"panel_cert_id"`
+		PublicSubEnabled *bool   `json:"public_sub_enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -1049,10 +1050,23 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		current.PanelCertID = cid
 	}
+	if req.PublicSubEnabled != nil {
+		current.PublicSubEnabled = *req.PublicSubEnabled
+	}
 
 	if err := s.store.UpdatePanelSettings(ctx, current); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to persist settings")
 		return
+	}
+	if req.PublicSubEnabled != nil {
+		val := "true"
+		if !*req.PublicSubEnabled {
+			val = "false"
+		}
+		if err := s.store.SetSetting(ctx, model.SettingPublicSubEnabled, val); err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to persist public_sub_enabled")
+			return
+		}
 	}
 
 	if logLevelChanged {

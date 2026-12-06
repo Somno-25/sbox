@@ -40,7 +40,7 @@ type Store struct {
 
 func openSQLiteDB(dbPath string) (*sql.DB, error) {
 	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
-		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 			return nil, fmt.Errorf("create db parent dir: %w", err)
 		}
 	}
@@ -66,6 +66,11 @@ func openSQLiteDB(dbPath string) (*sql.DB, error) {
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
+	}
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+		for _, f := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+			_ = os.Chmod(f, 0o600)
+		}
 	}
 
 	pragmas := []string{
@@ -487,15 +492,16 @@ func (s *Store) GetPanelSettings(ctx context.Context) (model.PanelSettings, erro
 		logLevel = "info"
 	}
 	return model.PanelSettings{
-		InstanceID:  all[model.SettingInstanceID],
-		WebBasePath: NormalizeBasePath(all[model.SettingWebBasePath]),
-		ListenPort:  port,
-		PublicIPv4:  all[model.SettingPublicIPv4],
-		PublicIPv6:  all[model.SettingPublicIPv6],
-		GithubProxy: all[model.SettingGithubProxy],
-		LogLevel:    logLevel,
-		TOTPEnabled: all[model.SettingTOTPEnabled] == "true",
-		PanelCertID: panelCertID,
+		InstanceID:       all[model.SettingInstanceID],
+		WebBasePath:      NormalizeBasePath(all[model.SettingWebBasePath]),
+		ListenPort:       port,
+		PublicIPv4:       all[model.SettingPublicIPv4],
+		PublicIPv6:       all[model.SettingPublicIPv6],
+		GithubProxy:      all[model.SettingGithubProxy],
+		LogLevel:         logLevel,
+		TOTPEnabled:      all[model.SettingTOTPEnabled] == "true",
+		PanelCertID:      panelCertID,
+		PublicSubEnabled: all[model.SettingPublicSubEnabled] != "false",
 	}, nil
 }
 

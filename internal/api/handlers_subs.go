@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/sbox-panel/sbox-panel/internal/auth"
 	"github.com/sbox-panel/sbox-panel/internal/model"
 	"github.com/sbox-panel/sbox-panel/internal/store"
 	"github.com/sbox-panel/sbox-panel/internal/subgen"
@@ -205,14 +206,28 @@ func (s *Server) renderMemberSubscriptionWithRules(ctx context.Context, member *
 // handlePublicSubscription serves GET {web_base_path}/sub/{token} authenticated strictly by member.sub_token.
 func (s *Server) handlePublicSubscription(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	pubEnabled, _ := s.store.GetSettingDefault(ctx, model.SettingPublicSubEnabled, "true")
+	if pubEnabled == "false" {
+		s.serveNotFoundOrDecoy(w, r)
+		return
+	}
+
+	ip := auth.ClientIP(r)
+	if allowed, _ := s.apiLimiter.Allow(ip); !allowed {
+		writeError(w, http.StatusTooManyRequests, "too many requests")
+		return
+	}
+
 	token := strings.TrimSpace(chi.URLParam(r, "token"))
 	if token == "" {
+		s.apiLimiter.RecordFailure(ip)
 		s.serveNotFoundOrDecoy(w, r)
 		return
 	}
 
 	member, err := s.store.GetMemberBySubToken(ctx, token)
 	if err != nil || !member.Enabled {
+		s.apiLimiter.RecordFailure(ip)
 		s.serveNotFoundOrDecoy(w, r)
 		return
 	}

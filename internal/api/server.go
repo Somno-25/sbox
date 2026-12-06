@@ -37,10 +37,12 @@ func newBytesReader(b []byte) *bytes.Reader {
 
 // Server handles dynamic Web Base Path gating, REST/SSE APIs, Agent WS, and embedded SPA serving.
 type Server struct {
-	store             *store.Store
-	tokens            *auth.TokenManager
-	limiter           *auth.LoginRateLimiter
-	hub               ClusterHub
+	store              *store.Store
+	tokens             *auth.TokenManager
+	limiter            *auth.LoginRateLimiter
+	apiLimiter         *auth.LoginRateLimiter
+	passkeyChallenges  *auth.PasskeyChallengeStore
+	hub                ClusterHub
 	core              CoreManager
 	telemetry         TelemetryHub
 	staticFS          fs.FS
@@ -86,10 +88,12 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	s := &Server{
-		store:             cfg.Store,
-		tokens:            cfg.Tokens,
-		limiter:           cfg.RateLimiter,
-		hub:               hub,
+		store:              cfg.Store,
+		tokens:             cfg.Tokens,
+		limiter:            cfg.RateLimiter,
+		apiLimiter:         auth.NewLoginRateLimiter(15, 5*time.Minute, 15*time.Minute),
+		passkeyChallenges:  auth.NewPasskeyChallengeStore(),
+		hub:                hub,
 		core:              cfg.Core,
 		telemetry:         cfg.Telemetry,
 		staticFS:          cfg.StaticFS,
@@ -154,10 +158,13 @@ func (s *Server) buildAPIRouter() chi.Router {
 		r.Get("/auth/status", s.handleAuthStatus)
 		r.Post("/auth/setup", s.handleAuthSetup)
 		r.Post("/auth/login", s.handleAuthLogin)
+		r.Post("/auth/login/access-key", s.handleAuthLoginAccessKey)
+		r.Post("/auth/passkey/login/begin", s.handlePasskeyLoginBegin)
+		r.Post("/auth/passkey/login/finish", s.handlePasskeyLoginFinish)
 		r.Post("/auth/logout", s.handleAuthLogout)
 
-		// Milestone 3: Reverse-connect Agent WebSocket (token-authenticated inside hub, NOT admin JWT)
-		r.Get("/agent/ws", s.hub.HandleAgentWS)
+		// Milestone 3: Reverse-connect Agent WebSocket (token-authenticated inside hub, IP rate-limited)
+		r.Get("/agent/ws", s.handleAgentWSWithRateLimit)
 
 		// Authenticated admin routes
 		r.Group(func(r chi.Router) {
@@ -167,6 +174,13 @@ func (s *Server) buildAPIRouter() chi.Router {
 			r.Post("/auth/totp/setup", s.handleTOTPSetup)
 			r.Post("/auth/totp/enable", s.handleTOTPEnable)
 			r.Post("/auth/totp/disable", s.handleTOTPDisable)
+			r.Get("/auth/passkeys", s.handleListPasskeys)
+			r.Post("/auth/access-key/generate", s.handleGenerateAccessKey)
+			r.Delete("/auth/access-key", s.handleRevokeAccessKey)
+			r.Post("/auth/passkeys/register/begin", s.handlePasskeyRegisterBegin)
+			r.Post("/auth/passkeys/register/finish", s.handlePasskeyRegisterFinish)
+			r.Delete("/auth/passkeys/{id}", s.handleDeletePasskey)
+			r.Put("/auth/login-policy", s.handleUpdateLoginPolicy)
 
 			// Milestone 3: Multi-Node Cluster Management
 			r.Get("/nodes", s.handleListNodes)
@@ -182,6 +196,7 @@ func (s *Server) buildAPIRouter() chi.Router {
 			r.Get("/panel/version", s.handlePanelVersion)
 			r.Get("/panel/update/check", s.handlePanelUpdateCheck)
 			r.Post("/panel/upgrade", s.handlePanelUpgrade)
+			r.Post("/panel/enable-self-signed-https", s.handleEnablePanelSelfSignedHTTPS)
 
 			r.Get("/dashboard/summary", s.handleDashboardSummary)
 			r.Get("/dashboard/stream", s.handleDashboardStream)
@@ -304,6 +319,10 @@ func (s *Server) buildAPIRouter() chi.Router {
 
 // ServeHTTP enforces the dynamic secret Web Base Path before routing API or SPA traffic.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+
 	bp := s.BasePath()
 	reqPath := r.URL.Path
 
@@ -441,9 +460,48 @@ func escapeAttr(s string) string {
 	return r.Replace(s)
 }
 
+type statusCaptureWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusCaptureWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) handleAgentWSWithRateLimit(w http.ResponseWriter, r *http.Request) {
+	ip := auth.ClientIP(r)
+	if allowed, _ := s.apiLimiter.Allow(ip); !allowed {
+		http.Error(w, "too many unauthorized attempts", http.StatusTooManyRequests)
+		return
+	}
+	// Note: gorilla/websocket requires http.Hijacker on w; only wrap if hijack isn't needed?
+	// Check token pre-check safely without stripping Hijacker from ResponseWriter!
+	if r.Header.Get("Upgrade") == "" {
+		sc := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+		s.hub.HandleAgentWS(sc, r)
+		if sc.status == http.StatusUnauthorized {
+			s.apiLimiter.RecordFailure(ip)
+		}
+		return
+	}
+	// For WebSocket Upgrade requests, pass raw w (preserving http.Hijacker),
+	// and pre-record failure only if caller supplied no credentials at all.
+	if strings.TrimSpace(r.Header.Get("Authorization")) == "" &&
+		strings.TrimSpace(r.Header.Get("X-Agent-Token")) == "" &&
+		strings.TrimSpace(r.URL.Query().Get("token")) == "" {
+		s.apiLimiter.RecordFailure(ip)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	s.hub.HandleAgentWS(w, r)
+}
+
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := auth.ExtractToken(r)
+		allowQuery := r.URL.Path == "/api/v1/dashboard/stream" || r.URL.Path == "/api/v1/logs/stream"
+		token := auth.ExtractTokenAllowQuery(r, allowQuery)
 		claims, err := s.tokens.VerifyToken(token)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "unauthorized")

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -235,6 +236,27 @@ func (s *Server) validateInboundCandidate(ctx context.Context, ib model.Inbound)
 	}
 
 	spec := s.buildInboundSpec(ib, nodeOS, nodeDataDir, enabledMembers, memberByID, certByID)
+	if ib.Protocol == "mixed" || ib.Protocol == "socks" || ib.Protocol == "http" {
+		listenHost := strings.Trim(strings.TrimSpace(ib.Listen), "[]")
+		isLoopback := strings.EqualFold(listenHost, "localhost")
+		if ip := net.ParseIP(listenHost); ip != nil && ip.IsLoopback() {
+			isLoopback = true
+		}
+		if !isLoopback {
+			var parsedSettings map[string]any
+			if len(ib.Settings) > 0 {
+				_ = json.Unmarshal(ib.Settings, &parsedSettings)
+			}
+			if rawAuth, ok := parsedSettings["auth_enabled"]; ok {
+				if enabledBool, isBool := rawAuth.(bool); isBool && !enabledBool {
+					return errors.New("安全拦截：公网监听的 HTTP/SOCKS5/Mixed 入站必须开启账号密码认证，防止 VPS 被扫描盗刷流量")
+				}
+			}
+			if len(spec.Members) == 0 {
+				return errors.New("安全拦截：公网监听的 HTTP/SOCKS5/Mixed 入站至少需要绑定 1 位已启用成员，否则将变成免密开放代理")
+			}
+		}
+	}
 	_, err = configgen.CompileInbound(spec)
 	return err
 }

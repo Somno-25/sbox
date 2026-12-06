@@ -15,7 +15,7 @@ const (
 	// CookieName is the HttpOnly session cookie storing the signed JWT.
 	CookieName = "sbox_token"
 	// DefaultTokenTTL is the default validity period of an admin session token.
-	DefaultTokenTTL = 7 * 24 * time.Hour
+	DefaultTokenTTL = 24 * time.Hour
 )
 
 // Claims defines the JWT payload for authenticated panel admins.
@@ -107,8 +107,15 @@ func (tm *TokenManager) TTL() time.Duration {
 	return tm.ttl
 }
 
-// ExtractToken retrieves a JWT from Authorization Bearer header, Cookie, or query parameter `token`.
+// ExtractToken retrieves a JWT from Authorization Bearer header or HttpOnly Cookie.
+// Query parameter `token` is intentionally disallowed on standard REST endpoints.
 func ExtractToken(r *http.Request) string {
+	return ExtractTokenAllowQuery(r, false)
+}
+
+// ExtractTokenAllowQuery retrieves a JWT from Authorization Bearer header, Cookie,
+// or (only when allowQuery is true, e.g. SSE EventSource streams) query parameter `token`.
+func ExtractTokenAllowQuery(r *http.Request, allowQuery bool) string {
 	if authz := r.Header.Get("Authorization"); authz != "" {
 		if strings.HasPrefix(strings.ToLower(authz), "bearer ") {
 			return strings.TrimSpace(authz[7:])
@@ -117,8 +124,10 @@ func ExtractToken(r *http.Request) string {
 	if c, err := r.Cookie(CookieName); err == nil && c.Value != "" {
 		return strings.TrimSpace(c.Value)
 	}
-	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
-		return q
+	if allowQuery {
+		if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
+			return q
+		}
 	}
 	return ""
 }

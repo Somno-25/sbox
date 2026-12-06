@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sbox-panel/sbox-panel/internal/auth"
 )
 
 const defaultHTTPTimeout = 20 * time.Second
@@ -28,7 +30,7 @@ func newHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error)
 	}
 
 	tr := &http.Transport{
-		DialContext:           dialer.DialContext,
+		DialContext:           auth.SafeOutboundDialContext(10 * time.Second),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          10,
 		IdleConnTimeout:       30 * time.Second,

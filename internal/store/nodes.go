@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -322,12 +323,25 @@ func (s *Store) GetNodeByToken(ctx context.Context, token string) (*model.Node, 
 	if token == "" {
 		return nil, ErrNotFound
 	}
-	row := s.db.QueryRowContext(ctx, `SELECT `+nodeSelectColumns+` FROM nodes WHERE token = ? AND is_local = 0`, token)
-	n, err := scanNode(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+	rows, err := s.db.QueryContext(ctx, `SELECT `+nodeSelectColumns+` FROM nodes WHERE is_local = 0 AND token != ''`)
+	if err != nil {
+		return nil, err
 	}
-	return n, err
+	defer rows.Close()
+	tokenBytes := []byte(token)
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		if subtle.ConstantTimeCompare([]byte(n.Token), tokenBytes) == 1 {
+			return n, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrNotFound
 }
 
 func (s *Store) CreateNode(ctx context.Context, n *model.Node) error {

@@ -16,7 +16,9 @@ import type {
   CreateSelfSignedCertRequest,
   DashboardSummary,
   DetectPublicIPResponse,
+  EnablePanelSelfSignedHTTPSResponse,
   ExtraOutboundItem,
+  GenerateAccessKeyResponse,
   InboundDefaultsResponse,
   InboundItem,
   InboundLinksResponse,
@@ -39,6 +41,8 @@ import type {
   PanelUpgradeAllResponse,
   PanelUpgradeRequest,
   PanelVersionInfo,
+  PasskeyItem,
+  PasskeyStatusResponse,
   ProxyDelayResponse,
   ProxyGroupsResponse,
   RealityKeypair,
@@ -84,6 +88,11 @@ import type {
   UpstreamsResponse,
   UpstreamSubItem,
 } from "@/types/api";
+
+import type {
+  PasskeyCreateOptionsJSON,
+  PasskeyRequestOptionsJSON,
+} from "@/lib/passkey";
 
 const TOKEN_STORAGE_KEY = "sbox_panel_token";
 
@@ -219,6 +228,32 @@ export const api = {
       skipAuthRedirect: true,
     }),
 
+  loginWithAccessKey: (accessKey: string) =>
+    request<LoginResponse>("/auth/login/access-key", {
+      method: "POST",
+      body: { access_key: accessKey },
+      skipAuthRedirect: true,
+    }),
+
+  beginPasskeyLogin: () =>
+    request<PasskeyRequestOptionsJSON>("/auth/passkey/login/begin", {
+      method: "POST",
+      skipAuthRedirect: true,
+    }),
+
+  finishPasskeyLogin: (payload: {
+    challenge: string;
+    credential_id: string;
+    client_data_json: string;
+    authenticator_data: string;
+    signature: string;
+  }) =>
+    request<LoginResponse>("/auth/passkey/login/finish", {
+      method: "POST",
+      body: payload,
+      skipAuthRedirect: true,
+    }),
+
   logout: () =>
     request<{ ok?: boolean }>("/auth/logout", {
       method: "POST",
@@ -226,7 +261,7 @@ export const api = {
     }),
 
   changePassword: (payload: ChangePasswordRequest) =>
-    request<{ ok?: boolean }>("/auth/password", {
+    request<{ ok?: boolean; token?: string }>("/auth/password", {
       method: "POST",
       body: payload,
       skipAuthRedirect: true,
@@ -244,10 +279,56 @@ export const api = {
     }),
 
   disableTOTP: (payload: TOTPDisableRequest) =>
-    request<{ ok?: boolean }>("/auth/totp/disable", {
+    request<{ ok?: boolean; token?: string }>("/auth/totp/disable", {
       method: "POST",
       body: payload,
       skipAuthRedirect: true,
+    }),
+
+  listPasskeys: () => request<PasskeyStatusResponse>("/auth/passkeys"),
+
+  generateAccessKey: () =>
+    request<GenerateAccessKeyResponse>("/auth/access-key/generate", {
+      method: "POST",
+    }),
+
+  revokeAccessKey: () =>
+    request<{ ok?: boolean; password_login_re_enabled?: boolean }>("/auth/access-key", {
+      method: "DELETE",
+    }),
+
+  beginPasskeyRegister: () =>
+    request<PasskeyCreateOptionsJSON>("/auth/passkeys/register/begin", {
+      method: "POST",
+    }),
+
+  finishPasskeyRegister: (payload: {
+    name: string;
+    challenge: string;
+    client_data_json: string;
+    attestation_object: string;
+    transports: string[];
+  }) =>
+    request<PasskeyItem>("/auth/passkeys/register/finish", {
+      method: "POST",
+      body: payload,
+    }),
+
+  deletePasskey: (id: string) =>
+    request<{ ok?: boolean; password_login_re_enabled?: boolean }>(
+      `/auth/passkeys/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+
+  updateLoginPolicy: (passwordLoginDisabled: boolean) =>
+    request<{ ok?: boolean; password_login_disabled: boolean }>("/auth/login-policy", {
+      method: "PUT",
+      body: { password_login_disabled: passwordLoginDisabled },
+    }),
+
+  enablePanelSelfSignedHTTPS: () =>
+    request<EnablePanelSelfSignedHTTPSResponse>("/panel/enable-self-signed-https", {
+      method: "POST",
     }),
 
   // Milestone 3: Cluster Nodes

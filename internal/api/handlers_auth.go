@@ -29,13 +29,20 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
+	akHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
+	passkeyCount := len(s.loadStoredPasskeys(ctx))
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"initialized":   initialized,
-		"authenticated": authenticated,
-		"username":      username,
-		"totp_enabled":  totpVal == "true",
-		"base_path":     s.BasePath(),
-		"panel_version": s.panelVersion,
+		"initialized":             initialized,
+		"authenticated":           authenticated,
+		"username":                username,
+		"totp_enabled":            totpVal == "true",
+		"base_path":               s.BasePath(),
+		"panel_version":           s.panelVersion,
+		"password_login_disabled": pwDisabled == "true",
+		"has_access_key":          strings.TrimSpace(akHash) != "",
+		"passkey_count":           passkeyCount,
 	})
 }
 
@@ -63,8 +70,8 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "username must be 2 to 64 characters")
 		return
 	}
-	if len(req.Password) < 6 {
-		writeError(w, http.StatusBadRequest, "password must be at least 6 characters")
+	if len(req.Password) < 8 {
+		writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
 		return
 	}
 
@@ -147,6 +154,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	initVal, _ := s.store.GetSettingDefault(ctx, model.SettingInitialized, "false")
 	if initVal != "true" {
 		writeError(w, http.StatusBadRequest, "panel is not initialized yet")
+		return
+	}
+
+	pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
+	if pwDisabled == "true" {
+		writeError(w, http.StatusForbidden, "已禁用普通账号密码登录，请使用通行证密钥或系统通行密钥 (Passkey) 登录")
 		return
 	}
 
@@ -243,8 +256,8 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if len(req.NewPassword) < 6 {
-		writeError(w, http.StatusBadRequest, "new password must be at least 6 characters")
+	if len(req.NewPassword) < 8 {
+		writeError(w, http.StatusBadRequest, "new password must be at least 8 characters")
 		return
 	}
 
@@ -265,10 +278,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	freshToken := s.rotateJWTSecretAndReissue(ctx, w, r, usernameFromContext(ctx))
+
 	if s.telemetry != nil {
-		s.telemetry.PublishLog("info", "panel", "admin password changed")
+		s.telemetry.PublishLog("info", "panel", "admin password changed (existing sessions invalidated)")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": freshToken})
 }
 
 func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
@@ -368,8 +383,10 @@ func (s *Server) handleTOTPDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	freshToken := s.rotateJWTSecretAndReissue(ctx, w, r, usernameFromContext(ctx))
+
 	if s.telemetry != nil {
-		s.telemetry.PublishLog("info", "panel", "TOTP 2FA disabled")
+		s.telemetry.PublishLog("info", "panel", "TOTP 2FA disabled (existing sessions invalidated)")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "totp_enabled": false})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "totp_enabled": false, "token": freshToken})
 }

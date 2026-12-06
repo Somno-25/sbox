@@ -28,9 +28,14 @@ const (
 	SettingClashAPIAddr      = "clash_api_addr"
 	SettingClashAPISecret    = "clash_api_secret"
 	SettingDecoyHTML         = "decoy_html"
-	SettingBackupRemoteJSON  = "backup_remote_json"
-	SettingBackupLastAt      = "backup_last_at"
-	SettingBackupLastError   = "backup_last_error"
+	SettingBackupRemoteJSON      = "backup_remote_json"
+	SettingBackupLastAt          = "backup_last_at"
+	SettingBackupLastError       = "backup_last_error"
+	SettingAccessKeyHash         = "admin_access_key_hash"
+	SettingAccessKeyHint         = "admin_access_key_hint"
+	SettingPasskeysJSON          = "admin_passkeys_json"
+	SettingPasswordLoginDisabled = "password_login_disabled"
+	SettingPublicSubEnabled      = "public_sub_enabled"
 )
 
 // Setting represents a single key-value entry in the settings table.
@@ -42,15 +47,16 @@ type Setting struct {
 
 // PanelSettings is the aggregated public-facing settings view used by REST APIs.
 type PanelSettings struct {
-	InstanceID  string `json:"instance_id"`
-	WebBasePath string `json:"web_base_path"`
-	ListenPort  int    `json:"listen_port"`
-	PublicIPv4  string `json:"public_ipv4"`
-	PublicIPv6  string `json:"public_ipv6"`
-	GithubProxy string `json:"github_proxy"`
-	LogLevel    string `json:"log_level"`
-	TOTPEnabled bool   `json:"totp_enabled"`
-	PanelCertID int64  `json:"panel_cert_id"`
+	InstanceID       string `json:"instance_id"`
+	WebBasePath      string `json:"web_base_path"`
+	ListenPort       int    `json:"listen_port"`
+	PublicIPv4       string `json:"public_ipv4"`
+	PublicIPv6       string `json:"public_ipv6"`
+	GithubProxy      string `json:"github_proxy"`
+	LogLevel         string `json:"log_level"`
+	TOTPEnabled      bool   `json:"totp_enabled"`
+	PanelCertID      int64  `json:"panel_cert_id"`
+	PublicSubEnabled bool   `json:"public_sub_enabled"`
 }
 
 // Node represents a managed VPS node (id=1 is the local master node; id>1 are remote agents).

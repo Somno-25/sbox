@@ -145,7 +145,7 @@ func openStore(dataDir string) (*store.Store, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	if err := os.MkdirAll(absDir, 0o750); err != nil {
+	if err := os.MkdirAll(absDir, 0o700); err != nil {
 		return nil, "", fmt.Errorf("create data dir: %w", err)
 	}
 	st, err := store.Open(filepath.Join(absDir, "panel.db"))
@@ -190,7 +190,7 @@ func runAgent(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(absDataDir, 0o750); err != nil {
+	if err := os.MkdirAll(absDataDir, 0o700); err != nil {
 		return fmt.Errorf("create agent data dir: %w", err)
 	}
 
@@ -680,10 +680,11 @@ func runResetAuth(args []string) error {
 	}
 
 	updates := map[string]string{
-		model.SettingAdminUsername:     username,
-		model.SettingAdminPasswordHash: hash,
-		model.SettingInitialized:       "true",
-		model.SettingJWTSecret:         newJWTSecret,
+		model.SettingAdminUsername:         username,
+		model.SettingAdminPasswordHash:     hash,
+		model.SettingInitialized:           "true",
+		model.SettingJWTSecret:             newJWTSecret,
+		model.SettingPasswordLoginDisabled: "false",
 	}
 	if *disableTOTP {
 		updates[model.SettingTOTPEnabled] = "false"

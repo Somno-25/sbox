@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sbox-panel/sbox-panel/internal/model"
+	"github.com/sbox-panel/sbox-panel/internal/store"
 )
 
 var (
@@ -200,16 +201,73 @@ func (s *Server) AutoPopulateLocalPublicIP(ctx context.Context) {
 	s.TriggerAutoSync()
 }
 
-// handleToolDetectIP serves POST /api/v1/tools/detect-ip ({ save?: bool, proxy_url?: string }).
+// handleToolDetectIP serves POST /api/v1/tools/detect-ip ({ save?: bool, proxy_url?: string, node_id?: int64 }).
 func (s *Server) handleToolDetectIP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req struct {
 		Save     bool   `json:"save"`
 		ProxyURL string `json:"proxy_url"`
+		NodeID   int64  `json:"node_id"`
 	}
 	if r.Body != nil {
 		if err := decodeJSON(r, &req); err != nil && !errors.Is(err, io.EOF) {
 			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+	}
+
+	nodeID := req.NodeID
+	if nodeID <= 0 {
+		nodeID = parseNodeIDQuery(r, 1, false)
+	}
+
+	if nodeID > 1 {
+		node, err := s.store.GetNode(ctx, nodeID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "node not found")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to load node")
+			return
+		}
+		if !node.IsLocal {
+			ctrl, _, ok := s.resolveOnlineController(w, ctx, nodeID)
+			if !ok {
+				return
+			}
+			detector, ok := ctrl.(interface {
+				DetectPublicIPs(context.Context) (string, string, error)
+			})
+			if !ok {
+				writeError(w, http.StatusBadRequest, "target node controller does not support public IP detection")
+				return
+			}
+			detectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			ipv4, ipv6, err := detector.DetectPublicIPs(detectCtx)
+			cancel()
+			if err != nil {
+				if strings.Contains(err.Error(), "unsupported rpc method") {
+					writeError(w, http.StatusBadRequest, "该远端 Agent 版本较旧，请先在主面板升级面板/Agent 后再自动探测")
+					return
+				}
+				writeError(w, http.StatusBadGateway, "探测远端节点公网 IP 失败: "+err.Error())
+				return
+			}
+			if req.Save && (ipv4 != "" || ipv6 != "") {
+				if ipv4 != "" {
+					node.PublicIPv4 = ipv4
+				}
+				if ipv6 != "" {
+					node.PublicIPv6 = ipv6
+				}
+				_ = s.store.UpdateNode(ctx, node)
+				s.TriggerAutoSync()
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"public_ipv4": ipv4,
+				"public_ipv6": ipv6,
+			})
 			return
 		}
 	}

@@ -688,7 +688,7 @@ export function InboundModal({
             label="TLS 证书"
             htmlFor="in-cert"
             hint={
-              certificateId === "auto"
+              !certificateId || certificateId === "auto"
                 ? "保存时自动签发十年自签证书，无需手动配置"
                 : "证书续期时将自动热重载生效"
             }

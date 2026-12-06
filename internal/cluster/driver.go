@@ -771,6 +771,14 @@ func (r *RemoteDriver) UpgradePanel(ctx context.Context, opts selfupgrade.Upgrad
 	return res, nil
 }
 
+func (r *RemoteDriver) DetectPublicIPs(ctx context.Context) (string, string, error) {
+	var res DetectIPResult
+	if err := r.call(ctx, MethodToolsDetectIP, struct{}{}, &res, 10*time.Second); err != nil {
+		return "", "", err
+	}
+	return res.PublicIPv4, res.PublicIPv6, nil
+}
+
 // --- Internal Transport & Stream Loops ---
 
 func (r *RemoteDriver) call(ctx context.Context, method string, reqPayload any, respOut any, timeout time.Duration) error {

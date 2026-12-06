@@ -183,7 +183,14 @@ const (
 	MethodNetCheckLocalPort    = "net.check_local_port"
 	MethodNetProbeExternalPort = "net.probe_external_port"
 	MethodPanelSelfUpgrade     = "panel.self_upgrade"
+	MethodToolsDetectIP        = "tools.detect_ip"
 )
+
+// DetectIPResult is returned by Agent RPC tools.detect_ip.
+type DetectIPResult struct {
+	PublicIPv4 string `json:"public_ipv4"`
+	PublicIPv6 string `json:"public_ipv6"`
+}
 
 // wireEnvelope is the top-level JSON frame sent over the agent WebSocket tunnel.
 type wireEnvelope struct {

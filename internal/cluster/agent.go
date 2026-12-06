@@ -789,6 +789,15 @@ func (a *agentRunner) handleRPC(agentCtx, sessionCtx context.Context, sess *agen
 			cancel()
 		}
 
+	case MethodToolsDetectIP:
+		opCtx, cancel := context.WithTimeout(sessionCtx, 8*time.Second)
+		v4, v6 := detectAgentPublicIPs(opCtx)
+		cancel()
+		resp = DetectIPResult{
+			PublicIPv4: v4,
+			PublicIPv6: v6,
+		}
+
 	case rpcCertSelfSigned:
 		var p selfSignedCertReq
 		if err = json.Unmarshal(req.Payload, &p); err == nil {

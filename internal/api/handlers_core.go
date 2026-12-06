@@ -659,7 +659,7 @@ func (s *Server) handleCoreUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.ProxyURL) == "" {
 		req.ProxyURL = node.GithubProxy
-		if req.ProxyURL == "" && node.IsLocal {
+		if req.ProxyURL == "" {
 			req.ProxyURL, _ = s.store.GetSettingDefault(ctx, model.SettingGithubProxy, "")
 		}
 	}
@@ -1014,6 +1014,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if req.GithubProxy != nil {
 		current.GithubProxy = strings.TrimSpace(*req.GithubProxy)
 	}
+	prevLogLevel := current.LogLevel
 	if req.LogLevel != nil {
 		ll := strings.ToLower(strings.TrimSpace(*req.LogLevel))
 		switch ll {
@@ -1024,6 +1025,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	logLevelChanged := req.LogLevel != nil && current.LogLevel != prevLogLevel
 
 	panelCertChanged := false
 	if req.PanelCertID != nil {
@@ -1051,6 +1053,18 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdatePanelSettings(ctx, current); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to persist settings")
 		return
+	}
+
+	if logLevelChanged {
+		if allNodes, err := s.store.ListNodes(ctx); err == nil {
+			for _, n := range allNodes {
+				if n.LogLevel != current.LogLevel {
+					n.LogLevel = current.LogLevel
+					_ = s.store.UpdateNode(ctx, &n)
+				}
+				_ = s.RecompileAndApplyNode(ctx, n.ID)
+			}
+		}
 	}
 
 	if basePathChanged {

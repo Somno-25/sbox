@@ -7,10 +7,10 @@ import { NodeProvider, useNode } from "@/contexts/NodeContext";
 import { ToastProvider } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/primitives";
 import { AppShell, getViewMode, type AppRoute } from "@/components/AppShell";
+import { NodeWorkbench } from "@/components/NodeWorkbench";
 import { useDashboardStream } from "@/hooks/useDashboardStream";
 import { SetupPage } from "@/pages/SetupPage";
 import { LoginPage } from "@/pages/LoginPage";
-import { DashboardPage } from "@/pages/DashboardPage";
 import { NodesPage } from "@/pages/NodesPage";
 import { InboundsPage } from "@/pages/InboundsPage";
 import { MembersPage } from "@/pages/MembersPage";
@@ -18,7 +18,6 @@ import { CertificatesPage } from "@/pages/CertificatesPage";
 import { RoutingPage } from "@/pages/RoutingPage";
 import { SubscriptionsPage } from "@/pages/SubscriptionsPage";
 import { CoreLogsPage } from "@/pages/CoreLogsPage";
-import { ConnectionsPage } from "@/pages/ConnectionsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 
 const VALID_ROUTES: ReadonlySet<AppRoute> = new Set([
@@ -26,11 +25,11 @@ const VALID_ROUTES: ReadonlySet<AppRoute> = new Set([
   "/members",
   "/subscriptions",
   "/settings",
-  "/node/dashboard",
   "/inbounds",
   "/certs",
   "/routing",
   "/core",
+  "/node/dashboard",
   "/connections",
 ]);
 
@@ -38,7 +37,7 @@ function parseRoute(): AppRoute {
   const rel = getRelativeRoute();
   if (rel === "/nodes") return "/";
   if (rel === "/sync") return "/subscriptions";
-  if (rel === "/dashboard") return "/node/dashboard";
+  if (rel === "/dashboard") return "/core";
   return VALID_ROUTES.has(rel as AppRoute) ? (rel as AppRoute) : "/";
 }
 
@@ -63,26 +62,24 @@ function WorkspaceShell() {
   }, []);
 
   return (
-    <AppShell
-      route={route}
-      onNavigate={navigate}
-      core={live.core}
-      metrics={live.metrics}
-      sseConnected={live.connected}
-    >
+    <AppShell route={route} onNavigate={navigate}>
       {/* Master Mode Pages */}
       {route === "/" && <NodesPage onNavigate={navigate} />}
       {route === "/members" && <MembersPage />}
       {route === "/subscriptions" && <SubscriptionsPage />}
       {route === "/settings" && <SettingsPage />}
 
-      {/* Node Mode Pages */}
-      {route === "/node/dashboard" && <DashboardPage live={live} onNavigate={navigate} />}
-      {route === "/inbounds" && <InboundsPage onNavigate={navigate} />}
-      {route === "/certs" && <CertificatesPage onNavigate={navigate} />}
-      {route === "/routing" && <RoutingPage onNavigate={navigate} />}
-      {route === "/core" && <CoreLogsPage live={live} onNavigate={navigate} />}
-      {route === "/connections" && <ConnectionsPage onNavigate={navigate} />}
+      {/* Node Mode Pages (Pure 4-Tab Workload Workbench) */}
+      {viewMode === "node" && (
+        <NodeWorkbench route={route} onNavigate={navigate} live={live}>
+          {route === "/inbounds" && <InboundsPage onNavigate={navigate} />}
+          {route === "/routing" && <RoutingPage onNavigate={navigate} />}
+          {route === "/certs" && <CertificatesPage onNavigate={navigate} />}
+          {(route === "/core" || route === "/node/dashboard" || route === "/connections") && (
+            <CoreLogsPage live={live} route={route} onNavigate={navigate} />
+          )}
+        </NodeWorkbench>
+      )}
     </AppShell>
   );
 }

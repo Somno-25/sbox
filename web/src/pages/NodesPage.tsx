@@ -3,22 +3,17 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   ArrowUpRight,
-  Check,
   CheckCircle2,
-  Copy,
   Download,
   Edit3,
   KeyRound,
   Plus,
+  Radar,
   RefreshCw,
-  ShieldCheck,
-  Terminal,
   Trash2,
   XCircle,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
-import { getBasePath } from "@/lib/basePath";
-import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatBytes, formatDateTime, formatSpeed } from "@/lib/format";
 import { formatVersionTag, normalizeVersion } from "@/lib/version";
@@ -35,22 +30,15 @@ import {
   Panel,
   Select,
   StatusDot,
-  Switch,
 } from "@/components/ui/primitives";
 import { TrafficHistoryPanel } from "@/components/TrafficHistoryPanel";
-import { PanelUpgradeModal } from "@/components/PanelUpgradeModal";
+import { AddNodeModal, type OnboardingCreds } from "@/components/AddNodeModal";
 import type { AppRoute } from "@/components/AppShell";
 import type {
   NodeUpgradeBatchItem,
   NodeView,
   ReleaseInfo,
 } from "@/types/api";
-
-interface OnboardingCreds {
-  nodeName: string;
-  token: string;
-  installCommand: string;
-}
 
 interface NodesPageProps {
   onNavigate: (route: AppRoute) => void;
@@ -62,8 +50,6 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
   const toast = useToast();
 
   const [refreshing, setRefreshing] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [panelUpgradeOpen, setPanelUpgradeOpen] = useState(false);
   const [upgradingAgentId, setUpgradingAgentId] = useState<number | null>(null);
 
   const masterVersion = useMemo(() => {
@@ -71,26 +57,17 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     return normalizeVersion(status?.panel_version || localNode?.agent_version);
   }, [status?.panel_version, nodes]);
 
-  // Add remote node modal
+  // Shared Add Node + Onboarding modal state
   const [addOpen, setAddOpen] = useState(false);
-  const [addName, setAddName] = useState("");
-  const [addIpv4, setAddIpv4] = useState("");
-  const [addIpv6, setAddIpv6] = useState("");
-  const [addNote, setAddNote] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [resetOnboarding, setResetOnboarding] = useState<OnboardingCreds | null>(null);
 
-  // Onboarding command modal (shown after create OR token reset)
-  const [onboarding, setOnboarding] = useState<OnboardingCreds | null>(null);
-  const [appendInsecure, setAppendInsecure] = useState(false);
-
-  // Edit node modal
+  // Edit node modal (Name, Public IP + Auto-Detect, Note; no per-node log_level / github_proxy)
   const [editTarget, setEditTarget] = useState<NodeView | null>(null);
   const [editName, setEditName] = useState("");
   const [editIpv4, setEditIpv4] = useState("");
   const [editIpv6, setEditIpv6] = useState("");
-  const [editLogLevel, setEditLogLevel] = useState("info");
-  const [editProxy, setEditProxy] = useState("");
   const [editNote, setEditNote] = useState("");
+  const [detectingIp, setDetectingIp] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Reset token confirm / Delete conflict
@@ -135,50 +112,9 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     }
   };
 
-  const copyValue = async (key: string, val: string, label: string) => {
-    const ok = await copyToClipboard(val);
-    if (ok) {
-      setCopiedKey(key);
-      toast.info(`已复制${label}`);
-      window.setTimeout(() => setCopiedKey(null), 1600);
-    } else {
-      toast.error("复制失败");
-    }
-  };
-
-  const handleCreateNode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = addName.trim();
-    if (!trimmed) {
-      toast.error("请输入节点名称");
-      return;
-    }
-    setCreating(true);
-    try {
-      const res = await api.createNode({
-        name: trimmed,
-        public_ipv4: addIpv4.trim() || undefined,
-        public_ipv6: addIpv6.trim() || undefined,
-        note: addNote.trim() || undefined,
-      });
-      setAddOpen(false);
-      setAddName("");
-      setAddIpv4("");
-      setAddIpv6("");
-      setAddNote("");
-      setAppendInsecure(false);
-      setOnboarding({
-        nodeName: res.node.name,
-        token: res.token,
-        installCommand: res.install_command,
-      });
-      toast.success("已创建远程节点", res.node.name);
-      await refreshNodes();
-    } catch (err) {
-      toast.error("添加节点失败", err instanceof ApiError ? err.message : undefined);
-    } finally {
-      setCreating(false);
-    }
+  const openNodeWorkspace = (nodeId: number) => {
+    setActiveNodeId(nodeId);
+    onNavigate("/inbounds");
   };
 
   const openEditModal = (n: NodeView) => {
@@ -186,9 +122,33 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     setEditName(n.name);
     setEditIpv4(n.public_ipv4 || "");
     setEditIpv6(n.public_ipv6 || "");
-    setEditLogLevel(n.log_level || "info");
-    setEditProxy(n.github_proxy || "");
     setEditNote(n.note || "");
+  };
+
+  const handleDetectNodeIp = async () => {
+    if (!editTarget) return;
+    setDetectingIp(true);
+    try {
+      const res = await api.detectPublicIP(false, editTarget.id);
+      const found: string[] = [];
+      if (res.public_ipv4) {
+        setEditIpv4(res.public_ipv4);
+        found.push(`IPv4: ${res.public_ipv4}`);
+      }
+      if (res.public_ipv6) {
+        setEditIpv6(res.public_ipv6);
+        found.push(`IPv6: ${res.public_ipv6}`);
+      }
+      if (found.length > 0) {
+        toast.success("已探测到节点公网 IP", `${found.join(" · ")}（点击保存生效）`);
+      } else {
+        toast.error("未能探测到公网 IP", "请确认该节点具备外网连通性或手动输入");
+      }
+    } catch (err) {
+      toast.error("自动探测公网 IP 失败", err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setDetectingIp(false);
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -204,12 +164,10 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         name: editName.trim(),
         public_ipv4: editIpv4.trim(),
         public_ipv6: editIpv6.trim(),
-        log_level: editLogLevel,
-        github_proxy: editProxy.trim(),
         note: editNote.trim(),
       });
       setEditTarget(null);
-      toast.success("节点配置已保存", editName.trim());
+      toast.success("节点信息已保存", editName.trim());
       await refreshNodes();
     } catch (err) {
       toast.error("更新节点失败", err instanceof ApiError ? err.message : undefined);
@@ -225,8 +183,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
       const res = await api.resetNodeToken(resetConfirmNode.id);
       const nodeName = resetConfirmNode.name;
       setResetConfirmNode(null);
-      setAppendInsecure(false);
-      setOnboarding({
+      setResetOnboarding({
         nodeName,
         token: res.token,
         installCommand: res.install_command,
@@ -340,23 +297,6 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     }
   };
 
-  // Compute display install & manual agent commands
-  const onboardingCommands = useMemo(() => {
-    if (!onboarding) return null;
-    const baseCmd = onboarding.installCommand.trim();
-    const installCmd =
-      appendInsecure && !baseCmd.includes("--insecure")
-        ? `${baseCmd} --insecure`
-        : baseCmd;
-
-    const masterOrigin =
-      typeof window !== "undefined"
-        ? `${window.location.origin}${getBasePath()}`
-        : "https://<master-host>:18080";
-    const manualCmd = `sbox-panel agent --master "${masterOrigin}" --token "${onboarding.token}" --data-dir /var/lib/sbox-agent${appendInsecure ? " --insecure" : ""}`;
-    return { installCmd, manualCmd };
-  }, [onboarding, appendInsecure]);
-
   return (
     <div className="space-y-5">
       {/* Cluster Summary Strip */}
@@ -389,10 +329,10 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         </div>
       </div>
 
-      {/* Nodes Inventory Panel */}
+      {/* Central Fleet & Core Lifecycle Panel */}
       <Panel
-        title="多 VPS 集群节点管理"
-        description="同二进制反向 WebSocket 架构：被管 VPS 仅运行极简 Agent 主动回连主控，无需开放面板端口，断网零中断"
+        title="VPS 集群节点"
+        description="在此统一管理节点信息、公网 IP、接入密钥与全集群 sing-box 核心版本；点击节点即可直接配置其入站与分流"
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -402,7 +342,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               onClick={() => void handleRefresh()}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              刷新状态
+              刷新
             </Button>
             <Button
               variant="secondary"
@@ -411,19 +351,11 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               onClick={openBatchModal}
             >
               <Download className="h-3.5 w-3.5" />
-              全集群升级 sing-box
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setPanelUpgradeOpen(true)}
-            >
-              <ArrowUpCircle className="h-3.5 w-3.5 text-accent" />
-              面板升级
+              全集群升级核心
             </Button>
             <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
-              添加远程节点
+              添加节点
             </Button>
           </div>
         }
@@ -434,7 +366,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
             <thead className="border-b border-hairline bg-recessed text-ink-secondary">
               <tr>
                 <th className="px-4 py-2.5 font-medium">节点与状态</th>
-                <th className="px-3 py-2.5 font-medium">平台 / Agent / 核心</th>
+                <th className="px-3 py-2.5 font-medium">平台 / 版本 / 核心</th>
                 <th className="px-3 py-2.5 font-medium">公网地址</th>
                 <th className="px-3 py-2.5 text-right font-medium">实时速率与内存</th>
                 <th className="px-3 py-2.5 text-right font-medium">入站 / 连接</th>
@@ -450,140 +382,139 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
                 </tr>
               ) : (
                 nodes.map((node) => (
-                    <tr
-                      key={node.id}
-                      className="hover:bg-surface-hover/60"
-                    >
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <StatusDot state={node.online ? "ok" : "idle"} />
-                          <span className="font-mono text-sm font-semibold text-ink">
-                            {node.name}
+                  <tr key={node.id} className="hover:bg-surface-hover/60">
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusDot state={node.online ? "ok" : "idle"} />
+                        <button
+                          type="button"
+                          onClick={() => openNodeWorkspace(node.id)}
+                          className="font-mono text-sm font-semibold text-ink hover:text-accent hover:underline"
+                        >
+                          {node.name}
+                        </button>
+                        <Badge tone={node.is_local ? "accent" : "neutral"}>
+                          {node.is_local ? "本机" : "远端"}
+                        </Badge>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-muted">
+                        {node.note && <span>{node.note}</span>}
+                        {!node.online && node.last_seen_at && (
+                          <span className="font-mono">
+                            上次在线: {formatDateTime(node.last_seen_at)}
                           </span>
-                          <Badge tone={node.is_local ? "accent" : "neutral"}>
-                            {node.is_local ? "本机主控" : "远端 Agent"}
-                          </Badge>
-                        </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-ink-muted">
-                          {node.note && <span>{node.note}</span>}
-                          {!node.online && node.last_seen_at && (
-                            <span className="font-mono">
-                              上次在线: {formatDateTime(node.last_seen_at)}
-                            </span>
-                          )}
-                          {!node.online && !node.last_seen_at && (
-                            <span>等待 Agent 首次回连</span>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-3 font-mono">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge tone={node.core_running ? "ok" : "neutral"}>
-                            {node.core_running
-                              ? `sing-box ${node.core_version || "运行中"}`
-                              : node.core_version
-                                ? `已停止 (${node.core_version})`
-                                : "未安装核心"}
-                          </Badge>
-                        </div>
-                        <div className="mt-1 text-[11px] text-ink-muted">
-                          {node.os || "-"} / {node.arch || "-"}
-                          {node.agent_version ? ` · v${node.agent_version.replace(/^v/, "")}` : ""}
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-3 font-mono text-[11px]">
-                        <div className="text-ink">{node.public_ipv4 || "-"}</div>
-                        {node.public_ipv6 && (
-                          <div className="mt-0.5 max-w-[170px] truncate text-ink-muted" title={node.public_ipv6}>
-                            {node.public_ipv6}
-                          </div>
                         )}
-                      </td>
+                        {!node.online && !node.last_seen_at && (
+                          <span>等待 Agent 首次回连</span>
+                        )}
+                      </div>
+                    </td>
 
-                      <td className="px-3 py-3 text-right font-mono tabular-nums">
-                        <div className="text-accent">↓ {formatSpeed(node.down_speed)}</div>
-                        <div className="text-uplink">↑ {formatSpeed(node.up_speed)}</div>
-                        <div className="mt-0.5 text-[10px] text-ink-muted">
-                          RAM: {formatBytes(node.mem_bytes)}
+                    <td className="px-3 py-3 font-mono">
+                      <Badge tone={node.core_running ? "ok" : "neutral"}>
+                        {node.core_running
+                          ? `sing-box ${node.core_version || "运行中"}`
+                          : node.core_version
+                            ? `已停止 (${node.core_version})`
+                            : "未安装核心"}
+                      </Badge>
+                      <div className="mt-1 text-[11px] text-ink-muted">
+                        {node.os || "-"} / {node.arch || "-"}
+                        {node.agent_version ? ` · v${node.agent_version.replace(/^v/, "")}` : ""}
+                      </div>
+                    </td>
+
+                    <td className="px-3 py-3 font-mono text-[11px]">
+                      <div className="text-ink">{node.public_ipv4 || "-"}</div>
+                      {node.public_ipv6 && (
+                        <div
+                          className="mt-0.5 max-w-[170px] truncate text-ink-muted"
+                          title={node.public_ipv6}
+                        >
+                          {node.public_ipv6}
                         </div>
-                      </td>
+                      )}
+                    </td>
 
-                      <td className="px-3 py-3 text-right font-mono tabular-nums">
-                        <div className="text-ink">{node.inbound_count} 入站</div>
-                        <div className="mt-0.5 text-[11px] text-ink-muted">
-                          {node.active_connections} 活跃连接
-                        </div>
-                      </td>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      <div className="text-accent">↓ {formatSpeed(node.down_speed)}</div>
+                      <div className="text-uplink">↑ {formatSpeed(node.up_speed)}</div>
+                      <div className="mt-0.5 text-[10px] text-ink-muted">
+                        RAM: {formatBytes(node.mem_bytes)}
+                      </div>
+                    </td>
 
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                          <Button
-                            variant="primary"
-                            size="xs"
-                            onClick={() => {
-                              setActiveNodeId(node.id);
-                              onNavigate("/node/dashboard");
-                            }}
-                          >
-                            <ArrowUpRight className="h-3 w-3" />
-                            进入管理
-                          </Button>
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      <div className="text-ink">{node.inbound_count} 入站</div>
+                      <div className="mt-0.5 text-[11px] text-ink-muted">
+                        {node.active_connections} 活跃连接
+                      </div>
+                    </td>
 
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            onClick={() => openEditModal(node)}
-                          >
-                            <Edit3 className="h-3 w-3" />
-                            编辑
-                          </Button>
+                    <td className="px-4 py-3 text-right">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          onClick={() => openNodeWorkspace(node.id)}
+                        >
+                          管理业务
+                          <ArrowUpRight className="h-3 w-3" />
+                        </Button>
 
-                          {!node.is_local && (
-                            <>
-                              {node.online &&
-                                masterVersion &&
-                                normalizeVersion(node.agent_version) !== masterVersion && (
-                                  <Button
-                                    variant="secondary"
-                                    size="xs"
-                                    loading={upgradingAgentId === node.id}
-                                    disabled={upgradingAgentId !== null}
-                                    onClick={() => void handleUpgradeAgent(node)}
-                                    title={`当前 Agent ${formatVersionTag(node.agent_version) || "未知"}，点击原地升级至最新版本`}
-                                  >
-                                    <ArrowUpCircle className="h-3 w-3 text-accent" />
-                                    原地升级
-                                  </Button>
-                                )}
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={() => openEditModal(node)}
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          编辑
+                        </Button>
 
-                              <Button
-                                variant="outline"
-                                size="xs"
-                                onClick={() => setResetConfirmNode(node)}
-                                title="重置接入密钥并生成新的 Agent 安装命令"
-                              >
-                                <KeyRound className="h-3 w-3 text-warn" />
-                                接入密钥
-                              </Button>
+                        {!node.is_local && (
+                          <>
+                            {node.online &&
+                              masterVersion &&
+                              normalizeVersion(node.agent_version) !== masterVersion && (
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  loading={upgradingAgentId === node.id}
+                                  disabled={upgradingAgentId !== null}
+                                  onClick={() => void handleUpgradeAgent(node)}
+                                  title={`当前 Agent ${formatVersionTag(node.agent_version) || "未知"}，点击原地升级至最新版本`}
+                                >
+                                  <ArrowUpCircle className="h-3 w-3 text-accent" />
+                                  升级 Agent
+                                </Button>
+                              )}
 
-                              <Button
-                                variant="danger"
-                                size="xs"
-                                loading={deletingId === node.id}
-                                disabled={deletingId !== null}
-                                onClick={() => void handleDeleteNode(node, false)}
-                              >
-                                <Trash2 className="h-3 w-3" />
-                                删除
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              onClick={() => setResetConfirmNode(node)}
+                              title="重置接入密钥并重新生成安装命令"
+                            >
+                              <KeyRound className="h-3 w-3 text-warn" />
+                              接入命令
+                            </Button>
+
+                            <Button
+                              variant="danger"
+                              size="xs"
+                              loading={deletingId === node.id}
+                              disabled={deletingId !== null}
+                              onClick={() => void handleDeleteNode(node, false)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              删除
+                            </Button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
@@ -593,208 +524,20 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
       {/* Cluster-Wide Historical Traffic Trend & Rankings */}
       <TrafficHistoryPanel mode="cluster" />
 
-      {/* Add Remote Node Modal */}
-      <Modal
+      {/* Shared Add Node & Onboarding Command Modal */}
+      <AddNodeModal
         open={addOpen}
-        onClose={() => !creating && setAddOpen(false)}
-        title="添加远程节点"
-        description="输入节点名称即可生成一键接入命令，被管服务器无需开放任何面板端口"
-        size="md"
-        footer={
-          <>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={creating}
-              onClick={() => setAddOpen(false)}
-            >
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="add-node-form"
-              variant="primary"
-              size="sm"
-              loading={creating}
-            >
-              创建并生成命令
-            </Button>
-          </>
-        }
-      >
-        <form id="add-node-form" onSubmit={handleCreateNode} className="space-y-4">
-          <Field
-            label="节点名称"
-            htmlFor="node-add-name"
-            hint="唯一标识，例如 jp-tokyo、us-gcp、hk-cmi"
-          >
-            <Input
-              id="node-add-name"
-              value={addName}
-              onChange={(e) => setAddName(e.target.value)}
-              placeholder="jp-tokyo"
-              className="font-mono"
-              required
-            />
-          </Field>
+        onClose={() => setAddOpen(false)}
+        externalOnboarding={resetOnboarding}
+        onCloseExternalOnboarding={() => setResetOnboarding(null)}
+      />
 
-          <Disclosure title="高级选项" summary="公网 IP 将在节点连上后自动上报">
-            <div className="grid gap-3.5 sm:grid-cols-2">
-              <Field label="公网 IPv4（可选）" htmlFor="node-add-v4">
-                <Input
-                  id="node-add-v4"
-                  value={addIpv4}
-                  onChange={(e) => setAddIpv4(e.target.value)}
-                  placeholder="连上后自动上报"
-                  className="font-mono text-xs"
-                />
-              </Field>
-              <Field label="公网 IPv6（可选）" htmlFor="node-add-v6">
-                <Input
-                  id="node-add-v6"
-                  value={addIpv6}
-                  onChange={(e) => setAddIpv6(e.target.value)}
-                  placeholder="连上后自动上报"
-                  className="font-mono text-xs"
-                />
-              </Field>
-            </div>
-
-            <Field label="备注（可选）" htmlFor="node-add-note">
-              <Input
-                id="node-add-note"
-                value={addNote}
-                onChange={(e) => setAddNote(e.target.value)}
-                placeholder="例如：东京 IIJ 线路 · 1C1G"
-              />
-            </Field>
-          </Disclosure>
-        </form>
-      </Modal>
-
-      {/* Onboarding Command Modal (after create or token reset) */}
-      <Modal
-        open={onboarding !== null}
-        onClose={() => setOnboarding(null)}
-        title={`远程节点接入命令 · ${onboarding?.nodeName ?? ""}`}
-        description="密钥仅展示一次；在目标 VPS 上以 root 执行一键命令即可完成接入"
-        size="lg"
-        footer={
-          <Button variant="primary" size="sm" onClick={() => setOnboarding(null)}>
-            我已保存命令
-          </Button>
-        }
-      >
-        {onboarding && onboardingCommands && (
-          <div className="space-y-4 text-xs">
-            <div className="flex items-start gap-2.5 rounded-md border border-ok/35 bg-ok/10 p-3">
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
-              <div className="leading-relaxed text-ink-secondary">
-                被管服务器无需放行管理端口，启动后将加密回连主控；即使主控重启，节点代理服务仍独立运行不中断。
-              </div>
-            </div>
-
-            {/* Primary: 1-Click Install Command */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 font-medium text-ink">
-                  <Terminal className="h-3.5 w-3.5 text-accent" />
-                  一键安装并启动节点 Agent
-                </span>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() =>
-                    void copyValue("onb-install", onboardingCommands.installCmd, "一键接入命令")
-                  }
-                >
-                  {copiedKey === "onb-install" ? (
-                    <Check className="h-3.5 w-3.5" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  {copiedKey === "onb-install" ? "已复制命令" : "复制一键命令"}
-                </Button>
-              </div>
-              <pre className="overflow-x-auto rounded-md border border-hairline bg-recessed p-3 font-mono text-[11px] leading-relaxed text-ink">
-                {onboardingCommands.installCmd}
-              </pre>
-            </div>
-
-            {/* Collapsible: More Onboarding Options */}
-            <Disclosure
-              title="更多接入方式"
-              summary="自签证书选项 · 手动命令行 · 节点密钥"
-            >
-              <div className="flex items-center justify-between rounded-md border border-hairline bg-surface px-3 py-2">
-                <div>
-                  <div className="font-medium text-ink">主控使用自签 HTTPS 证书 (--insecure)</div>
-                  <div className="text-[11px] text-ink-muted">
-                    开启后将在上方一键命令与手动命令中追加 --insecure 参数
-                  </div>
-                </div>
-                <Switch
-                  checked={appendInsecure}
-                  onChange={setAppendInsecure}
-                  label="追加 --insecure 参数"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-ink-secondary">
-                    手动命令行启动（已有 sbox-panel 程序时）
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={() =>
-                      void copyValue("onb-manual", onboardingCommands.manualCmd, "手动启动命令")
-                    }
-                  >
-                    {copiedKey === "onb-manual" ? (
-                      <Check className="h-3 w-3 text-ok" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    复制
-                  </Button>
-                </div>
-                <pre className="overflow-x-auto rounded-md border border-hairline bg-surface p-2.5 font-mono text-[11px] leading-relaxed text-ink-secondary">
-                  {onboardingCommands.manualCmd}
-                </pre>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-ink-muted">节点接入密钥</span>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => void copyValue("onb-token", onboarding.token, "节点密钥")}
-                  >
-                    {copiedKey === "onb-token" ? (
-                      <Check className="h-3 w-3 text-ok" />
-                    ) : (
-                      <Copy className="h-3 w-3" />
-                    )}
-                    复制密钥
-                  </Button>
-                </div>
-                <code className="block truncate rounded border border-hairline bg-surface px-3 py-2 font-mono text-[11px] text-ink">
-                  {onboarding.token}
-                </code>
-              </div>
-            </Disclosure>
-          </div>
-        )}
-      </Modal>
-
-      {/* Edit Node Modal */}
+      {/* Streamlined Edit Node Modal (Name, Public IP + Auto-Detect, Note) */}
       <Modal
         open={editTarget !== null}
         onClose={() => !savingEdit && setEditTarget(null)}
         title={`编辑节点 · ${editTarget?.name ?? ""}`}
+        description="修改节点名称、公网连接 IP 或备注；日志级别与下载代理在「面板设置」全局统一控制"
         size="md"
         footer={
           <>
@@ -829,7 +572,40 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
             />
           </Field>
 
-          <Field label="备注" htmlFor="node-edit-note">
+          <Field
+            label="公网 IPv4"
+            htmlFor="node-edit-v4"
+            hint="用于客户端节点订阅与复制链接的连接地址"
+          >
+            <div className="flex items-center gap-2">
+              <Input
+                id="node-edit-v4"
+                value={editIpv4}
+                onChange={(e) => setEditIpv4(e.target.value)}
+                placeholder="自动上报或手动填写"
+                className="flex-1 font-mono"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                loading={detectingIp}
+                disabled={!editTarget?.online}
+                onClick={() => void handleDetectNodeIp()}
+                className="shrink-0"
+                title={
+                  editTarget?.online
+                    ? "从该节点主动探测公网 IPv4 / IPv6"
+                    : "节点离线时无法探测"
+                }
+              >
+                <Radar className="h-3.5 w-3.5" />
+                自动探测
+              </Button>
+            </div>
+          </Field>
+
+          <Field label="备注（可选）" htmlFor="node-edit-note">
             <Input
               id="node-edit-note"
               value={editNote}
@@ -838,56 +614,19 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
             />
           </Field>
 
-          <Disclosure title="高级选项" summary="公网 IP 覆写 · 日志级别 · 下载代理">
-            <div className="grid gap-3.5 sm:grid-cols-2">
-              <Field label="公网 IPv4 覆写" htmlFor="node-edit-v4">
-                <Input
-                  id="node-edit-v4"
-                  value={editIpv4}
-                  onChange={(e) => setEditIpv4(e.target.value)}
-                  className="font-mono text-xs"
-                />
-              </Field>
-              <Field label="公网 IPv6 覆写" htmlFor="node-edit-v6">
-                <Input
-                  id="node-edit-v6"
-                  value={editIpv6}
-                  onChange={(e) => setEditIpv6(e.target.value)}
-                  className="font-mono text-xs"
-                />
-              </Field>
-            </div>
-
-            <div className="grid gap-3.5 sm:grid-cols-2">
-              <Field label="核心日志级别" htmlFor="node-edit-log">
-                <Select
-                  id="node-edit-log"
-                  value={editLogLevel}
-                  onChange={(e) => setEditLogLevel(e.target.value)}
-                >
-                  <option value="trace">trace</option>
-                  <option value="debug">debug</option>
-                  <option value="info">info</option>
-                  <option value="warn">warn</option>
-                  <option value="error">error</option>
-                  <option value="fatal">fatal</option>
-                </Select>
-              </Field>
-
-              <Field
-                label="GitHub 加速代理（可选）"
-                htmlFor="node-edit-proxy"
-                hint="留空沿用主控全局设置"
-              >
-                <Input
-                  id="node-edit-proxy"
-                  value={editProxy}
-                  onChange={(e) => setEditProxy(e.target.value)}
-                  placeholder="https://ghfast.top/"
-                  className="font-mono text-xs"
-                />
-              </Field>
-            </div>
+          <Disclosure
+            title="高级选项"
+            summary={editIpv6.trim() ? `IPv6: ${editIpv6.trim()}` : "公网 IPv6 地址（可选）"}
+          >
+            <Field label="公网 IPv6" htmlFor="node-edit-v6">
+              <Input
+                id="node-edit-v6"
+                value={editIpv6}
+                onChange={(e) => setEditIpv6(e.target.value)}
+                placeholder="留空自动上报"
+                className="font-mono text-xs"
+              />
+            </Field>
           </Disclosure>
         </form>
       </Modal>
@@ -921,8 +660,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         }
       >
         <p className="text-xs leading-relaxed text-ink-secondary">
-          重置密钥后，旧密钥将立即失效并主动断开当前 Agent WebSocket 连接（该节点本地运行的 sing-box 不受影响）。您需要在目标 VPS 上使用新生成的命令或更新{" "}
-          <code className="font-mono text-ink">/etc/sbox-agent.env</code> 重新接入。
+          重置密钥后，旧密钥将立即失效并断开当前 Agent 连接（节点本地运行的 sing-box 不受影响）。您需要在目标 VPS 上重新执行新生成的安装命令。
         </p>
       </Modal>
 
@@ -961,8 +699,8 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
       <Modal
         open={batchOpen}
         onClose={() => !upgradingAll && setBatchOpen(false)}
-        title="全集群批量升级 sing-box 核心"
-        description={`将向当前全部 ${summary.online} 个在线节点并发下发原子升级任务（每个节点独立预检与自动回滚）`}
+        title="全集群升级 sing-box 核心"
+        description={`向当前全部 ${summary.online} 个在线节点并发下发原子升级（自动预检与失败回滚，默认继承主面板下载代理）`}
         size="lg"
         footer={
           <>
@@ -1031,50 +769,49 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               onClick={() => void loadBatchReleases(batchPrerelease)}
             >
               <RefreshCw className="h-3 w-3" />
-              刷新 Release
+              刷新版本列表
             </Button>
           </div>
 
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <Field label="目标版本标签 (tag_name)" htmlFor="batch-tag">
-              {batchReleases.length > 0 ? (
-                <Select
-                  id="batch-tag"
-                  value={batchTag}
-                  onChange={(e) => setBatchTag(e.target.value)}
-                >
-                  {batchReleases.map((rel) => (
-                    <option key={rel.tag_name} value={rel.tag_name}>
-                      {rel.tag_name} {rel.prerelease ? "(Pre-release)" : "(Stable)"}
-                    </option>
-                  ))}
-                </Select>
-              ) : (
-                <Input
-                  id="batch-tag"
-                  value={batchTag}
-                  onChange={(e) => setBatchTag(e.target.value)}
-                  placeholder="例如 v1.12.0"
-                  className="font-mono"
-                  required
-                />
-              )}
-            </Field>
+          <Field label="目标 sing-box 版本" htmlFor="batch-tag">
+            {batchReleases.length > 0 ? (
+              <Select
+                id="batch-tag"
+                value={batchTag}
+                onChange={(e) => setBatchTag(e.target.value)}
+              >
+                {batchReleases.map((rel) => (
+                  <option key={rel.tag_name} value={rel.tag_name}>
+                    {rel.tag_name} {rel.prerelease ? "(Pre-release)" : "(Stable)"}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Input
+                id="batch-tag"
+                value={batchTag}
+                onChange={(e) => setBatchTag(e.target.value)}
+                placeholder="例如 v1.14.6"
+                className="font-mono"
+                required
+              />
+            )}
+          </Field>
 
-            <Field
-              label="临时下载加速代理（可选）"
-              htmlFor="batch-proxy"
-              hint="留空沿用各节点配置的 GitHub 代理"
-            >
+          <Disclosure
+            title="高级选项"
+            summary={batchProxy.trim() ? `临时代理: ${batchProxy.trim()}` : "默认继承面板设置的全局下载代理"}
+          >
+            <Field label="本次临时下载加速代理（可选）" htmlFor="batch-proxy">
               <Input
                 id="batch-proxy"
                 value={batchProxy}
                 onChange={(e) => setBatchProxy(e.target.value)}
                 placeholder="https://ghfast.top/"
-                className="font-mono"
+                className="font-mono text-xs"
               />
             </Field>
-          </div>
+          </Disclosure>
 
           {batchResults && (
             <div className="space-y-2 border-t border-hairline pt-4">
@@ -1136,11 +873,6 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
           )}
         </form>
       </Modal>
-      {/* Panel In-Place Self-Upgrade Modal */}
-      <PanelUpgradeModal
-        open={panelUpgradeOpen}
-        onClose={() => setPanelUpgradeOpen(false)}
-      />
     </div>
   );
 }

@@ -443,6 +443,8 @@ func (s *Server) handleUpgradeAllNodes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	defaultProxy, _ := s.store.GetSettingDefault(ctx, model.SettingGithubProxy, "")
+
 	results := make([]nodeUpgradeBatchItem, len(targets))
 	var wg sync.WaitGroup
 	for i, t := range targets {
@@ -451,7 +453,10 @@ func (s *Server) handleUpgradeAllNodes(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			proxy := strings.TrimSpace(req.ProxyURL)
 			if proxy == "" {
-				proxy = t.node.GithubProxy
+				proxy = strings.TrimSpace(t.node.GithubProxy)
+			}
+			if proxy == "" {
+				proxy = defaultProxy
 			}
 			// Ensure config exists on target node before upgrading so `sing-box check` has a config
 			if cfg, _, bundles, err := s.buildConfigForNode(ctx, t.node.ID, nil); err == nil {

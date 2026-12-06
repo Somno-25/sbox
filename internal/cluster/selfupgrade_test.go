@@ -197,11 +197,26 @@ func TestAgentSelfUpgradeRPCAndHelloPublicIP(t *testing.T) {
 		t.Fatalf("unexpected agent NodeHello: %+v", hello)
 	}
 
-	// 2. Invoke RemoteDriver.UpgradePanel over WebSocket RPC!
+	// 1b. Invoke RemoteDriver.DetectPublicIPs over WebSocket RPC!
 	ctrl, ok := hub.Get(2)
 	if !ok || !ctrl.IsOnline() {
 		t.Fatalf("expected node 2 online in hub")
 	}
+	if detector, ok := ctrl.(interface {
+		DetectPublicIPs(context.Context) (string, string, error)
+	}); !ok {
+		t.Fatalf("expected RemoteDriver to implement DetectPublicIPs")
+	} else {
+		detV4, _, detErr := detector.DetectPublicIPs(context.Background())
+		if detErr != nil {
+			t.Fatalf("RemoteDriver.DetectPublicIPs failed: %v", detErr)
+		}
+		if detV4 != "35.212.210.56" {
+			t.Fatalf("expected RemoteDriver.DetectPublicIPs=35.212.210.56, got %q", detV4)
+		}
+	}
+
+	// 2. Invoke RemoteDriver.UpgradePanel over WebSocket RPC!
 	res, err := ctrl.UpgradePanel(context.Background(), selfupgrade.UpgradeOptions{
 		TargetVersion: "v1.3.0",
 	})

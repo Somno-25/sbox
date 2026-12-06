@@ -423,10 +423,10 @@ export const api = {
       body: { method },
     }),
 
-  detectPublicIP: (save = false) =>
+  detectPublicIP: (save = false, nodeId?: number) =>
     request<DetectPublicIPResponse>("/tools/detect-ip", {
       method: "POST",
-      body: { save },
+      body: nodeId ? { save, node_id: nodeId } : { save },
     }),
 
   // Members (Global)

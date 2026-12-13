@@ -151,9 +151,13 @@ type Hub struct {
 	streamUp      map[string]bool
 	latestConns   []ConnectionItem
 
-	// Connection-ID delta tracker.
-	deltaMu     sync.Mutex
-	connTracker map[string]connCounter
+	// Connection-ID & process-total delta tracker.
+	deltaMu           sync.Mutex
+	connTracker       map[string]connCounter
+	totalTrackerInit  bool
+	lastTotalUpload   int64
+	lastTotalDownload int64
+	lastActiveKey     deltaKey
 
 	// Ring-buffer log store.
 	logMu      sync.RWMutex
@@ -648,18 +652,19 @@ func (h *Hub) recordConnectionsSnapshot(p clashConnectionsPayload, items []Conne
 	h.latestConns = items
 	h.metricsMu.Unlock()
 
-	deltas := h.computeTrafficDeltas(items)
+	deltas := h.computeTrafficDeltas(p.UploadTotal, p.DownloadTotal, items)
 	if len(deltas) > 0 && h.onDelta != nil {
 		h.onDelta(deltas)
 	}
 }
 
-func (h *Hub) computeTrafficDeltas(items []ConnectionItem) []TrafficDelta {
+func (h *Hub) computeTrafficDeltas(uploadTotal, downloadTotal int64, items []ConnectionItem) []TrafficDelta {
 	h.deltaMu.Lock()
 	defer h.deltaMu.Unlock()
 
 	seen := make(map[string]struct{}, len(items))
 	agg := make(map[deltaKey]*TrafficDelta)
+	var connUpSum, connDownSum int64
 
 	for _, item := range items {
 		if item.ID == "" {
@@ -693,6 +698,8 @@ func (h *Hub) computeTrafficDeltas(items []ConnectionItem) []TrafficDelta {
 		}
 
 		if du > 0 || dd > 0 {
+			connUpSum += du
+			connDownSum += dd
 			key := deltaKey{inbound: item.Inbound, user: item.User}
 			entry, ok := agg[key]
 			if !ok {
@@ -701,14 +708,97 @@ func (h *Hub) computeTrafficDeltas(items []ConnectionItem) []TrafficDelta {
 			}
 			entry.Upload += du
 			entry.Download += dd
+			if key.inbound != "" {
+				h.lastActiveKey = key
+			}
 		}
 	}
 
-	// Prune closed connections so memory stays bounded.
-	for id := range h.connTracker {
+	// Prune closed connections and remember their keys so final closed-connection tail bytes
+	// can be attributed back to the exact inbound that just finished.
+	var closedKeys []deltaKey
+	closedSet := make(map[deltaKey]struct{})
+	for id, prev := range h.connTracker {
 		if _, alive := seen[id]; !alive {
+			k := deltaKey{inbound: prev.inbound, user: prev.user}
+			if k.inbound != "" {
+				if _, dup := closedSet[k]; !dup {
+					closedSet[k] = struct{}{}
+					closedKeys = append(closedKeys, k)
+				}
+			}
 			delete(h.connTracker, id)
 		}
+	}
+
+	// Reconcile against sing-box's exact process-wide uploadTotal/downloadTotal counters so
+	// short (<1s) connections and closed-connection tail bytes are never dropped.
+	var totalDeltaUp, totalDeltaDown int64
+	if uploadTotal > 0 || downloadTotal > 0 {
+		if !h.totalTrackerInit {
+			h.totalTrackerInit = true
+			h.lastTotalUpload = uploadTotal
+			h.lastTotalDownload = downloadTotal
+		} else {
+			if uploadTotal < h.lastTotalUpload || downloadTotal < h.lastTotalDownload {
+				// sing-box restarted and reset its cumulative totals to 0.
+				totalDeltaUp = uploadTotal
+				totalDeltaDown = downloadTotal
+			} else {
+				totalDeltaUp = uploadTotal - h.lastTotalUpload
+				totalDeltaDown = downloadTotal - h.lastTotalDownload
+			}
+			h.lastTotalUpload = uploadTotal
+			h.lastTotalDownload = downloadTotal
+		}
+	} else if !h.totalTrackerInit {
+		// Clean 0/0 baseline at fresh sing-box boot so even the very first short connection is captured.
+		h.totalTrackerInit = true
+	}
+
+	gapUp := totalDeltaUp - connUpSum
+	if gapUp < 0 {
+		gapUp = 0
+	}
+	gapDown := totalDeltaDown - connDownSum
+	if gapDown < 0 {
+		gapDown = 0
+	}
+
+	if gapUp > 0 || gapDown > 0 {
+		var targetKey deltaKey
+		switch {
+		case len(closedKeys) > 0:
+			sort.Slice(closedKeys, func(i, j int) bool {
+				if closedKeys[i].inbound != closedKeys[j].inbound {
+					return closedKeys[i].inbound < closedKeys[j].inbound
+				}
+				return closedKeys[i].user < closedKeys[j].user
+			})
+			targetKey = closedKeys[0]
+		case len(agg) > 0:
+			// Credit the highest-traffic active inbound in this tick.
+			var bestBytes int64 = -1
+			for k, v := range agg {
+				tot := v.Upload + v.Download
+				if tot > bestBytes || (tot == bestBytes && k.inbound < targetKey.inbound) {
+					bestBytes = tot
+					targetKey = k
+				}
+			}
+		case h.lastActiveKey.inbound != "":
+			targetKey = h.lastActiveKey
+		default:
+			targetKey = deltaKey{}
+		}
+
+		entry, ok := agg[targetKey]
+		if !ok {
+			entry = &TrafficDelta{Inbound: targetKey.inbound, User: targetKey.user}
+			agg[targetKey] = entry
+		}
+		entry.Upload += gapUp
+		entry.Download += gapDown
 	}
 
 	if len(agg) == 0 {

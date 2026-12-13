@@ -15,7 +15,7 @@ import {
 import { api, ApiError } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
-import { formatBytes, formatDateTime } from "@/lib/format";
+import { formatDateTime } from "@/lib/format";
 import { useToast } from "@/components/ui/Toast";
 import {
   Badge,
@@ -180,23 +180,16 @@ export function MembersPage() {
 
   const summary = useMemo(() => {
     let active = 0;
-    let up = 0;
-    let down = 0;
-    let maxTraffic = 1;
     for (const m of members) {
       if (m.enabled) active += 1;
-      up += m.upload_bytes || 0;
-      down += m.download_bytes || 0;
-      const tot = (m.upload_bytes || 0) + (m.download_bytes || 0);
-      if (tot > maxTraffic) maxTraffic = tot;
     }
-    return { active, up, down, maxTraffic };
+    return { active };
   }, [members]);
 
   return (
     <div className="space-y-5">
       {/* Unified summary strip */}
-      <div className="grid divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      <div className="grid divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-2 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-3">
           <div className="text-[11px] text-ink-muted">成员总数</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">
@@ -207,18 +200,6 @@ export function MembersPage() {
           <div className="text-[11px] text-ink-muted">已启用成员</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ok tabular-nums">
             {summary.active}
-          </div>
-        </div>
-        <div className="px-4 py-3">
-          <div className="text-[11px] text-ink-muted">成员累计上行</div>
-          <div className="mt-1 font-mono text-lg font-semibold text-uplink tabular-nums">
-            {formatBytes(summary.up)}
-          </div>
-        </div>
-        <div className="px-4 py-3">
-          <div className="text-[11px] text-ink-muted">成员累计下行</div>
-          <div className="mt-1 font-mono text-lg font-semibold text-accent tabular-nums">
-            {formatBytes(summary.down)}
           </div>
         </div>
       </div>
@@ -256,7 +237,7 @@ export function MembersPage() {
             <Users className="mx-auto h-7 w-7 text-ink-muted" />
             <p className="mt-2 text-xs text-ink-secondary">尚未创建任何成员</p>
             <p className="mt-1 text-[11px] text-ink-muted">
-              入站节点将自动绑定已启用成员的凭据，并按成员独立统计上下行流量。
+              入站节点将自动绑定已启用成员的凭据，用于订阅下发与协议认证。
             </p>
             <Button variant="secondary" size="sm" className="mt-3" onClick={openCreate}>
               <Plus className="h-3.5 w-3.5" />
@@ -267,8 +248,6 @@ export function MembersPage() {
           <div className="space-y-3">
             {members.map((m) => {
               const revealed = Boolean(revealedIds[m.id]);
-              const total = (m.upload_bytes || 0) + (m.download_bytes || 0);
-              const pct = Math.min(100, Math.round((total / summary.maxTraffic) * 100));
               const isBusy = busyId === m.id;
 
               return (
@@ -309,20 +288,8 @@ export function MembersPage() {
                       </div>
                     </div>
 
-                    {/* Traffic + action buttons */}
+                    {/* Action buttons */}
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="mr-2 text-right font-mono text-xs tabular-nums">
-                        <div className="flex items-center justify-end gap-2.5">
-                          <span className="text-uplink">↑ {formatBytes(m.upload_bytes)}</span>
-                          <span className="text-accent">↓ {formatBytes(m.download_bytes)}</span>
-                        </div>
-                        <div className="mt-1 h-1.5 w-36 overflow-hidden rounded-full bg-hairline">
-                          <div
-                            className="h-full rounded-full bg-accent"
-                            style={{ width: `${total > 0 ? Math.max(4, pct) : 0}%` }}
-                          />
-                        </div>
-                      </div>
 
                       <Button
                         variant="ghost"
@@ -510,7 +477,7 @@ export function MembersPage() {
           <Field
             label="成员标识 (Name)"
             htmlFor="member-name"
-            hint="建议使用英文字母或数字（如 alice、phone-1），将作为 Clash API 流量统计的 user 标签"
+            hint="建议使用英文字母或数字（如 alice、phone-1）"
           >
             <Input
               id="member-name"

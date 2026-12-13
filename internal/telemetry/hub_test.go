@@ -138,6 +138,58 @@ func TestHub_DeltaTrafficCalculation(t *testing.T) {
 	}
 }
 
+func TestHub_ReconcilesShortConnectionsClosedTailsAndCoreReset(t *testing.T) {
+	var mu sync.Mutex
+	var recorded [][]TrafficDelta
+
+	h := NewHub(func(deltas []TrafficDelta) {
+		mu.Lock()
+		cp := make([]TrafficDelta, len(deltas))
+		copy(cp, deltas)
+		recorded = append(recorded, cp)
+		mu.Unlock()
+	})
+
+	// Frame 0: fresh sing-box startup at 0/0 establishes zero baseline.
+	h.handleConnectionsMessage([]byte(`{"uploadTotal":0,"downloadTotal":0,"connections":[]}`))
+
+	// Frame 1: pure <1s short connection completed before snapshot (connections is empty, totals jumped).
+	h.handleConnectionsMessage([]byte(`{"uploadTotal":500,"downloadTotal":2500,"connections":[]}`))
+
+	// Frame 2: live connection on snell-21899 starts (+1000/+4000).
+	h.handleConnectionsMessage([]byte(`{
+		"uploadTotal": 1500,
+		"downloadTotal": 6500,
+		"connections": [
+			{"id":"s1","upload":1000,"download":4000,"metadata":{"inboundName":"snell-21899","network":"tcp"}}
+		]
+	}`))
+
+	// Frame 3: s1 finishes transferring another +2000/+8000 and closes before snapshot!
+	h.handleConnectionsMessage([]byte(`{"uploadTotal":3500,"downloadTotal":14500,"connections":[]}`))
+
+	// Frame 4: sing-box restarts and resets uploadTotal/downloadTotal to small new short-conn totals.
+	h.handleConnectionsMessage([]byte(`{"uploadTotal":120,"downloadTotal":340,"connections":[]}`))
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(recorded) != 4 {
+		t.Fatalf("expected 4 delta callbacks, got %d: %+v", len(recorded), recorded)
+	}
+	if recorded[0][0] != (TrafficDelta{Inbound: "", User: "", Upload: 500, Download: 2500}) {
+		t.Fatalf("expected short-conn node delta in frame 1, got %+v", recorded[0])
+	}
+	if recorded[1][0] != (TrafficDelta{Inbound: "snell-21899", User: "", Upload: 1000, Download: 4000}) {
+		t.Fatalf("expected live snell delta in frame 2, got %+v", recorded[1])
+	}
+	if recorded[2][0] != (TrafficDelta{Inbound: "snell-21899", User: "", Upload: 2000, Download: 8000}) {
+		t.Fatalf("expected closed-tail attribution to snell-21899 in frame 3, got %+v", recorded[2])
+	}
+	if recorded[3][0] != (TrafficDelta{Inbound: "snell-21899", User: "", Upload: 120, Download: 340}) {
+		t.Fatalf("expected post-restart short-conn delta in frame 4, got %+v", recorded[3])
+	}
+}
+
 func TestHub_ClashAPIStreamsAndHTTP(t *testing.T) {
 	const testSecret = "secret-token-123"
 	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BarChart3, Radio, RefreshCw, RotateCcw, Server, Users } from "lucide-react";
+import { BarChart3, Radio, RefreshCw, RotateCcw, Server } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format";
@@ -77,7 +77,6 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
   };
 
   const series = stats?.series ?? [];
-  const byMember = stats?.by_member ?? [];
   const byInbound = stats?.by_inbound ?? [];
   const byNode = stats?.by_node ?? [];
 
@@ -94,15 +93,6 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
     }
     return { maxBucket: maxVal, sumUp: up, sumDown: down };
   }, [series]);
-
-  const topMemberMax = useMemo(
-    () =>
-      Math.max(
-        1,
-        ...byMember.map((m) => (m.upload_bytes || 0) + (m.download_bytes || 0)),
-      ),
-    [byMember],
-  );
 
   const topInboundMax = useMemo(
     () =>
@@ -132,12 +122,12 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
       title={
         mode === "node" && activeNode
           ? `节点历史流量 · ${activeNode.name}`
-          : "集群历史流量归档与排行"
+          : "集群节点总流量统计"
       }
       description={
         mode === "node"
-          ? "当前节点 Clash API 上报并归档的历史流量趋势与成员/入站排行"
-          : "由各节点 Clash API 连接追踪器聚合上报并落盘主控 SQLite，支持按节点、成员与入站多维统计"
+          ? "基于 sing-box 精确总计数器按小时/天归档，包含所有长短连接"
+          : "基于各节点 sing-box 精确总计数器聚合归档，按 VPS 节点与入站协议统计总用量"
       }
       actions={
         <div className="flex flex-wrap items-center gap-2">
@@ -233,22 +223,26 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
         {/* Stacked bar trend chart */}
         <div>
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-4 font-mono tabular-nums">
-              <span className="flex items-center gap-1.5 text-ink">
-                <span className="h-2 w-2 rounded-sm bg-accent" />
-                区间下行: {formatBytes(sumDown)}
+            <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+              <span className="font-semibold text-ink">
+                区间总计: {formatBytes(sumUp + sumDown)}
               </span>
-              <span className="flex items-center gap-1.5 text-ink">
+              <span className="flex items-center gap-1.5 text-ink-secondary">
+                <span className="h-2 w-2 rounded-sm bg-accent" />
+                下行: {formatBytes(sumDown)}
+              </span>
+              <span className="flex items-center gap-1.5 text-ink-secondary">
                 <span className="h-2 w-2 rounded-sm bg-uplink" />
-                区间上行: {formatBytes(sumUp)}
+                上行: {formatBytes(sumUp)}
               </span>
             </div>
 
             {activeBucket ? (
               <div className="rounded border border-hairline bg-recessed px-2.5 py-0.5 font-mono text-[11px] text-ink tabular-nums">
-                {formatBucketLabel(activeBucket.bucket_time, range)} · ↓{" "}
+                {formatBucketLabel(activeBucket.bucket_time, range)} · 总计{" "}
+                {formatBytes((activeBucket.download_bytes || 0) + (activeBucket.upload_bytes || 0))} (↓{" "}
                 {formatBytes(activeBucket.download_bytes)} / ↑{" "}
-                {formatBytes(activeBucket.upload_bytes)}
+                {formatBytes(activeBucket.upload_bytes)})
               </div>
             ) : (
               <span className="text-[11px] text-ink-muted">
@@ -324,22 +318,22 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
           </div>
         </div>
 
-        {/* Breakdown: By Node + Top Members + Top Inbounds */}
+        {/* Clean Breakdown: Per-VPS Node Totals + Per-Inbound Distribution */}
         <div
           className={cn(
             "grid gap-4 border-t border-hairline pt-4",
-            showNodeBreakdown ? "lg:grid-cols-3" : "lg:grid-cols-2",
+            showNodeBreakdown ? "lg:grid-cols-2" : "grid-cols-1",
           )}
         >
           {showNodeBreakdown && (
             <div className="space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
                 <Server className="h-3.5 w-3.5 text-ok" />
-                <span>节点流量分布 (By Node)</span>
+                <span>各 VPS 节点累计总流量</span>
               </div>
 
               <div className="space-y-2">
-                {byNode.slice(0, 6).map((row) => {
+                {byNode.map((row) => {
                   const total = (row.upload_bytes || 0) + (row.download_bytes || 0);
                   const pct = Math.min(100, Math.round((total / topNodeMax) * 100));
                   return (
@@ -349,7 +343,7 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-mono font-medium text-ink">
+                          <span className="truncate font-mono font-semibold text-ink">
                             {row.name}
                           </span>
                           <Badge tone={row.is_local ? "accent" : "neutral"}>
@@ -357,12 +351,14 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
                           </Badge>
                         </div>
                         <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                          <span className="font-semibold text-ink">{formatBytes(total)}</span>
+                          <span className="mx-1.5 text-ink-muted">·</span>
                           <span className="text-uplink">↑ {formatBytes(row.upload_bytes)}</span>
                           <span className="mx-1 text-ink-muted">/</span>
                           <span className="text-accent">↓ {formatBytes(row.download_bytes)}</span>
                         </span>
                       </div>
-                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-hairline">
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-hairline">
                         <div
                           className="h-full rounded-full bg-ok"
                           style={{ width: `${total > 0 ? Math.max(3, pct) : 0}%` }}
@@ -375,55 +371,11 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
             </div>
           )}
 
-          {/* Top Members */}
-          <div className="space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
-              <Users className="h-3.5 w-3.5 text-accent" />
-              <span>成员流量排行 (Top Members)</span>
-            </div>
-
-            {byMember.length === 0 ? (
-              <div className="rounded-md border border-hairline bg-recessed px-3 py-5 text-center text-xs text-ink-muted">
-                暂无成员流量记录
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {byMember.slice(0, 6).map((row) => {
-                  const total = (row.upload_bytes || 0) + (row.download_bytes || 0);
-                  const pct = Math.min(100, Math.round((total / topMemberMax) * 100));
-                  return (
-                    <div
-                      key={row.id || row.name}
-                      className="rounded border border-hairline bg-recessed/60 px-3 py-2 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono font-medium text-ink">
-                          {row.name}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums">
-                          <span className="text-uplink">↑ {formatBytes(row.upload_bytes)}</span>
-                          <span className="mx-1 text-ink-muted">/</span>
-                          <span className="text-accent">↓ {formatBytes(row.download_bytes)}</span>
-                        </span>
-                      </div>
-                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-hairline">
-                        <div
-                          className="h-full rounded-full bg-accent"
-                          style={{ width: `${total > 0 ? Math.max(3, pct) : 0}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
           {/* Top Inbounds */}
           <div className="space-y-2.5">
             <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
               <Radio className="h-3.5 w-3.5 text-uplink" />
-              <span>入站节点流量排行 (Top Inbounds)</span>
+              <span>{mode === "node" ? "本节点入站流量分布" : "入站协议流量排行"}</span>
             </div>
 
             {byInbound.length === 0 ? (
@@ -432,7 +384,7 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
               </div>
             ) : (
               <div className="space-y-2">
-                {byInbound.slice(0, 6).map((row) => {
+                {byInbound.slice(0, 8).map((row) => {
                   const total = (row.upload_bytes || 0) + (row.download_bytes || 0);
                   const pct = Math.min(100, Math.round((total / topInboundMax) * 100));
                   return (
@@ -450,12 +402,14 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
                           )}
                         </div>
                         <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                          <span className="font-semibold text-ink">{formatBytes(total)}</span>
+                          <span className="mx-1.5 text-ink-muted">·</span>
                           <span className="text-uplink">↑ {formatBytes(row.upload_bytes)}</span>
                           <span className="mx-1 text-ink-muted">/</span>
                           <span className="text-accent">↓ {formatBytes(row.download_bytes)}</span>
                         </span>
                       </div>
-                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-hairline">
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-hairline">
                         <div
                           className="h-full rounded-full bg-uplink"
                           style={{ width: `${total > 0 ? Math.max(3, pct) : 0}%` }}

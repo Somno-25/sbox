@@ -182,6 +182,8 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
             variant="ghost"
             size="xs"
             loading={loading}
+            title="刷新流量统计"
+            aria-label="刷新流量统计"
             onClick={() => void loadStats(range, queryNodeId)}
           >
             <RefreshCw className="h-3.5 w-3.5" />

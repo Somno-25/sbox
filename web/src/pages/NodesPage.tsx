@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -41,7 +41,7 @@ import type {
 } from "@/types/api";
 
 interface NodesPageProps {
-  onNavigate: (route: AppRoute) => void;
+  onNavigate: (route: AppRoute, search?: string) => void;
 }
 
 export function NodesPage({ onNavigate }: NodesPageProps) {
@@ -70,9 +70,10 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
   const [detectingIp, setDetectingIp] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Reset token confirm / Delete conflict
+  // Reset token confirm / Inline delete confirm / Delete conflict
   const [resetConfirmNode, setResetConfirmNode] = useState<NodeView | null>(null);
   const [resettingToken, setResettingToken] = useState(false);
+  const [confirmDeleteNodeId, setConfirmDeleteNodeId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [forceDeleteTarget, setForceDeleteTarget] = useState<{
     node: NodeView;
@@ -234,13 +235,30 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     [batchTag, toast],
   );
 
-  const openBatchModal = () => {
+  const openBatchModal = useCallback(() => {
     setBatchResults(null);
     setBatchOpen(true);
     if (batchReleases.length === 0) {
       void loadBatchReleases(batchPrerelease);
     }
-  };
+  }, [batchPrerelease, batchReleases.length, loadBatchReleases]);
+
+  // Auto-open Install/Upgrade Core modal when arriving via ?installCore=1 from an empty node.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("installCore") === "1") {
+      params.delete("installCore");
+      const qs = params.toString();
+      window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+      openBatchModal();
+    }
+  }, [openBatchModal]);
+
+  const anyMissingCore = useMemo(
+    () => nodes.some((n) => n.online && !n.core_version),
+    [nodes],
+  );
 
   const handleUpgradeAgent = async (node: NodeView) => {
     setUpgradingAgentId(node.id);
@@ -299,8 +317,8 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
 
   return (
     <div className="space-y-5">
-      {/* Cluster Summary Strip */}
-      <div className="grid divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      {/* Cluster Summary Strip (2x2 on mobile, 4 cols on desktop) */}
+      <div className="grid grid-cols-2 divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-3">
           <div className="text-[11px] text-ink-muted">在线节点 / 总节点</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">
@@ -345,13 +363,13 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               刷新
             </Button>
             <Button
-              variant="secondary"
+              variant={anyMissingCore ? "primary" : "secondary"}
               size="sm"
               disabled={summary.online === 0}
               onClick={openBatchModal}
             >
               <Download className="h-3.5 w-3.5" />
-              全集群升级核心
+              {anyMissingCore ? "安装 / 升级核心" : "全集群升级核心"}
             </Button>
             <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
@@ -493,22 +511,46 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
                               variant="outline"
                               size="xs"
                               onClick={() => setResetConfirmNode(node)}
-                              title="重置接入密钥并重新生成安装命令"
+                              title="重置接入密钥并重新生成安装命令（旧连接会断开）"
                             >
                               <KeyRound className="h-3 w-3 text-warn" />
-                              接入命令
+                              重置密钥
                             </Button>
 
-                            <Button
-                              variant="danger"
-                              size="xs"
-                              loading={deletingId === node.id}
-                              disabled={deletingId !== null}
-                              onClick={() => void handleDeleteNode(node, false)}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                              删除
-                            </Button>
+                            {confirmDeleteNodeId === node.id ? (
+                              <div className="inline-flex items-center gap-1 rounded border border-danger/45 bg-danger/10 px-2 py-0.5">
+                                <span className="text-[11px] text-danger">确认删除？</span>
+                                <Button
+                                  variant="danger"
+                                  size="xs"
+                                  loading={deletingId === node.id}
+                                  onClick={() => {
+                                    setConfirmDeleteNodeId(null);
+                                    void handleDeleteNode(node, false);
+                                  }}
+                                >
+                                  确认
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => setConfirmDeleteNodeId(null)}
+                                >
+                                  取消
+                                </Button>
+                              </div>
+                            ) : (
+                              <Button
+                                variant="danger"
+                                size="xs"
+                                loading={deletingId === node.id}
+                                disabled={deletingId !== null}
+                                onClick={() => setConfirmDeleteNodeId(node.id)}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                删除
+                              </Button>
+                            )}
                           </>
                         )}
                       </div>

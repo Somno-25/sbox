@@ -56,12 +56,33 @@ import type {
 
 type SettingsTab = "general" | "security" | "backup";
 
+function readSettingsTabFromURL(): SettingsTab {
+  if (typeof window !== "undefined") {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "general" || t === "security" || t === "backup") return t;
+  }
+  return "general";
+}
+
 export function SettingsPage() {
   const { status, refresh: refreshAuth } = useAuth();
   const { nodes, refreshNodes } = useNode();
   const toast = useToast();
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [activeTab, setActiveTabState] = useState<SettingsTab>(() => readSettingsTabFromURL());
+
+  const setActiveTab = (next: SettingsTab) => {
+    setActiveTabState(next);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", next);
+    window.history.pushState(null, "", `${window.location.pathname}?${params.toString()}`);
+  };
+
+  useEffect(() => {
+    const onPop = () => setActiveTabState(readSettingsTabFromURL());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   // Panel version & self-upgrade state
   const [versionInfo, setVersionInfo] = useState<PanelVersionInfo | null>(null);
@@ -92,6 +113,7 @@ export function SettingsPage() {
   const [passkeyStatus, setPasskeyStatus] = useState<PasskeyStatusResponse | null>(null);
   const [newPasskeyName, setNewPasskeyName] = useState("");
   const [addingPasskey, setAddingPasskey] = useState(false);
+  const [confirmDeletePasskeyId, setConfirmDeletePasskeyId] = useState<string | null>(null);
   const [deletingPasskeyId, setDeletingPasskeyId] = useState<string | null>(null);
   const [policyBusy, setPolicyBusy] = useState(false);
 
@@ -276,7 +298,7 @@ export function SettingsPage() {
       const res = await api.deletePasskey(id);
       toast.success(
         `已移除通行密钥 ${name}`,
-        res.password_login_re_enabled ? "由于无剩余通行证，已自动恢复普通密码登录防锁定" : undefined,
+        res.password_login_re_enabled ? "由于无剩余系统通行密钥，已自动恢复普通密码登录防锁定" : undefined,
       );
       await Promise.all([refreshPasskeys(), refreshAuth()]);
     } catch (err) {
@@ -429,15 +451,30 @@ export function SettingsPage() {
   };
 
   const hasAnyPasskey = (passkeyStatus?.passkeys?.length ?? 0) > 0;
+  const savedPanelCertId = settings?.panel_cert_id ?? 0;
+  const pendingCertChange =
+    settings !== null && (Number.parseInt(panelCertId, 10) || 0) !== savedPanelCertId;
+  const settingsDirty = useMemo(() => {
+    if (!settings) return false;
+    return (
+      webBasePath.trim() !== (settings.web_base_path || "") ||
+      listenPort.trim() !== (settings.listen_port ? String(settings.listen_port) : "") ||
+      logLevel !== (settings.log_level || "info") ||
+      githubProxy.trim() !== (settings.github_proxy || "") ||
+      (Number.parseInt(panelCertId, 10) || 0) !== (settings.panel_cert_id || 0) ||
+      instanceId.trim() !== (settings.instance_id || "") ||
+      publicSubEnabled !== (settings.public_sub_enabled !== false)
+    );
+  }, [settings, webBasePath, listenPort, logLevel, githubProxy, panelCertId, instanceId, publicSubEnabled]);
 
   return (
     <div className="space-y-5">
       {/* 3 Clean Horizontal Settings Tabs */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-hairline">
+      <div role="tablist" className="flex flex-wrap items-center gap-1 border-b border-hairline">
         {(
           [
             { id: "general", label: "访问与全局参数", icon: SlidersHorizontal },
-            { id: "security", label: "账号安全与通行证", icon: Lock },
+            { id: "security", label: "账号安全", icon: Lock },
             { id: "backup", label: "备份与恢复", icon: Database },
           ] as const
         ).map((tab) => {
@@ -447,6 +484,8 @@ export function SettingsPage() {
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
               className={cn(
                 "-mb-px inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors",
@@ -601,27 +640,32 @@ export function SettingsPage() {
                   </Field>
                 </div>
 
-                {/* One-click Panel HTTPS Strip */}
+                {/* One-click Panel HTTPS Strip (reflects saved config + pending change badge) */}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-hairline bg-recessed/70 px-3.5 py-2.5 text-xs">
                   <div className="flex items-center gap-2.5">
                     <Shield
                       className={cn(
                         "h-4 w-4 shrink-0",
-                        panelCertId !== "0" ? "text-ok" : "text-warn",
+                        savedPanelCertId > 0 ? "text-ok" : "text-warn",
                       )}
                     />
                     <div>
-                      <div className="font-medium text-ink">
-                        面板加密访问：{panelCertId !== "0" ? "已绑定 HTTPS 证书" : "当前为明文 HTTP"}
+                      <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
+                        <span>
+                          面板加密访问：{savedPanelCertId > 0 ? "已绑定 HTTPS 证书" : "当前为明文 HTTP"}
+                        </span>
+                        {pendingCertChange && (
+                          <Badge tone="warn">证书已调整，保存并重启后生效</Badge>
+                        )}
                       </div>
                       <div className="text-[11px] text-ink-muted">
-                        {panelCertId !== "0"
+                        {savedPanelCertId > 0
                           ? "面板登录与主从节点连接均受 TLS 加密保护"
-                          : "建议开启 HTTPS 防止登录凭据与节点密钥在公网明文传输"}
+                          : "建议开启 HTTPS（或配置域名反代）防止登录凭据与节点密钥在公网明文传输"}
                       </div>
                     </div>
                   </div>
-                  {panelCertId === "0" && (
+                  {savedPanelCertId === 0 && (
                     <Button
                       type="button"
                       variant="secondary"
@@ -704,12 +748,15 @@ export function SettingsPage() {
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-4">
                   <p className="text-[11px] text-ink-muted">
-                    各台 VPS 的公网连接 IP 请在「集群总览 → 编辑」中查看或自动探测。
+                    修改安全路径会影响已接入远端节点的地址；各 VPS 的公网 IP 请在「集群总览 → 编辑」修改。
                   </p>
-                  <Button type="submit" variant="primary" loading={savingSettings}>
-                    <Save className="h-3.5 w-3.5" />
-                    保存设置
-                  </Button>
+                  <div className="flex items-center gap-2.5">
+                    {settingsDirty && <Badge tone="warn">有未保存修改</Badge>}
+                    <Button type="submit" variant="primary" loading={savingSettings}>
+                      <Save className="h-3.5 w-3.5" />
+                      保存设置
+                    </Button>
+                  </div>
                 </div>
               </form>
             )}
@@ -779,16 +826,42 @@ export function SettingsPage() {
                           {pk.last_used_at ? ` · 最近使用 ${formatDateTime(pk.last_used_at)}` : ""}
                         </div>
                       </div>
-                      <Button
-                        type="button"
-                        variant="danger"
-                        size="xs"
-                        loading={deletingPasskeyId === pk.id}
-                        onClick={() => void handleDeletePasskey(pk.id, pk.name)}
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        移除
-                      </Button>
+                      {confirmDeletePasskeyId === pk.id ? (
+                        <div className="inline-flex items-center gap-1 rounded border border-danger/45 bg-danger/10 px-2 py-0.5">
+                          <span className="text-[11px] text-danger">确认移除？</span>
+                          <Button
+                            type="button"
+                            variant="danger"
+                            size="xs"
+                            loading={deletingPasskeyId === pk.id}
+                            onClick={() => {
+                              setConfirmDeletePasskeyId(null);
+                              void handleDeletePasskey(pk.id, pk.name);
+                            }}
+                          >
+                            确认
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => setConfirmDeletePasskeyId(null)}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="xs"
+                          loading={deletingPasskeyId === pk.id}
+                          onClick={() => setConfirmDeletePasskeyId(pk.id)}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          移除
+                        </Button>
+                      )}
                     </div>
                   ))}
                 </div>

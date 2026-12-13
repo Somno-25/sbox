@@ -68,7 +68,7 @@ export function getViewMode(route: AppRoute): ViewMode {
   return MASTER_ROUTE_SET.has(route) ? "master" : "node";
 }
 
-const ROUTE_TITLES: Record<AppRoute, string> = {
+export const ROUTE_TITLES: Record<AppRoute, string> = {
   "/": "集群总览",
   "/members": "成员管理",
   "/subscriptions": "远端同步",
@@ -83,12 +83,28 @@ const ROUTE_TITLES: Record<AppRoute, string> = {
 
 interface AppShellProps {
   route: AppRoute;
-  onNavigate: (route: AppRoute) => void;
+  onNavigate: (route: AppRoute, search?: string) => void;
   children: React.ReactNode;
 }
 
+const SIDEBAR_COLLAPSED_KEY = "sbox_panel_sidebar_collapsed";
+
 export function AppShell({ route, onNavigate, children }: AppShellProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const setCollapsedPersist = (next: boolean) => {
+    setCollapsed(next);
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  };
   const [mobileOpen, setMobileOpen] = useState(false);
   const [fallbackVersion, setFallbackVersion] = useState("");
   const [updateCheck, setUpdateCheck] = useState<PanelUpdateCheckResult | null>(() =>
@@ -212,7 +228,7 @@ export function AppShell({ route, onNavigate, children }: AppShellProps) {
         {!isCompact && (
           <button
             type="button"
-            onClick={() => setCollapsed(true)}
+            onClick={() => setCollapsedPersist(true)}
             className="hidden rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink lg:inline-flex"
             title="收起侧栏"
             aria-label="收起侧栏"
@@ -363,7 +379,7 @@ export function AppShell({ route, onNavigate, children }: AppShellProps) {
           <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setCollapsed(false)}
+              onClick={() => setCollapsedPersist(false)}
               className="hidden rounded p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink lg:inline-flex"
               title="展开侧栏"
               aria-label="展开侧栏"

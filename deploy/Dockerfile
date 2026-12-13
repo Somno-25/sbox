@@ -51,7 +51,7 @@ LABEL org.opencontainers.image.title="sbox-panel" \
       org.opencontainers.image.description="Lightweight self-hosted sing-box management panel" \
       org.opencontainers.image.source="https://github.com/sbox-panel/sbox-panel"
 
-RUN apk add --no-cache ca-certificates tzdata curl tar gzip \
+RUN apk add --no-cache ca-certificates tzdata curl tar gzip gcompat libstdc++ \
     && mkdir -p /data
 
 COPY --from=go-builder /out/sbox-panel /usr/local/bin/sbox-panel

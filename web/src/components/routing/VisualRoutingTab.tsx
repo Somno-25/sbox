@@ -85,7 +85,7 @@ function buildMatcherChips(rule: RouteRuleItem): { label: string; tone: "accent"
 
 interface VisualRoutingTabProps {
   refreshSignal?: number;
-  onNavigate?: (route: AppRoute) => void;
+  onNavigate?: (route: AppRoute, search?: string) => void;
 }
 
 export function VisualRoutingTab({ refreshSignal = 0, onNavigate }: VisualRoutingTabProps) {
@@ -423,7 +423,7 @@ export function VisualRoutingTab({ refreshSignal = 0, onNavigate }: VisualRoutin
             </Select>
 
             {onNavigate && (
-              <Button variant="outline" size="sm" onClick={() => onNavigate("/core")}>
+              <Button variant="outline" size="sm" onClick={() => onNavigate("/core", "tab=config")}>
                 查看 config.json
                 <ArrowUpRight className="h-3.5 w-3.5" />
               </Button>

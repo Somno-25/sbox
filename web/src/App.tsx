@@ -6,7 +6,7 @@ import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { NodeProvider, useNode } from "@/contexts/NodeContext";
 import { ToastProvider } from "@/components/ui/Toast";
 import { Button } from "@/components/ui/primitives";
-import { AppShell, getViewMode, type AppRoute } from "@/components/AppShell";
+import { AppShell, getViewMode, ROUTE_TITLES, type AppRoute } from "@/components/AppShell";
 import { NodeWorkbench } from "@/components/NodeWorkbench";
 import { useDashboardStream } from "@/hooks/useDashboardStream";
 import { SetupPage } from "@/pages/SetupPage";
@@ -43,23 +43,72 @@ function parseRoute(): AppRoute {
 
 function WorkspaceShell() {
   const [route, setRoute] = useState<AppRoute>(() => parseRoute());
-  const { activeNodeId } = useNode();
+  const { activeNodeId, activeNode, setActiveNodeId } = useNode();
   const viewMode = getViewMode(route);
   const live = useDashboardStream(viewMode === "node", activeNodeId);
 
+  // Normalize unknown or alias URLs on initial load without adding a history entry.
   useEffect(() => {
-    const onPopState = () => setRoute(parseRoute());
+    const rel = getRelativeRoute();
+    const expectedPath = buildAppUrl(route);
+    if (rel !== route && window.location.pathname !== expectedPath) {
+      window.history.replaceState(null, "", expectedPath + window.location.search);
+    }
+  }, [route]);
+
+  // Keep ?node=<id> synced in URL when in node mode so links & refreshes preserve the active VPS.
+  useEffect(() => {
+    if (viewMode !== "node") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("node") !== String(activeNodeId)) {
+      params.set("node", String(activeNodeId));
+      const nextUrl = `${buildAppUrl(route)}?${params.toString()}`;
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [viewMode, route, activeNodeId]);
+
+  // Keep browser tab title accurate for the current page & node.
+  useEffect(() => {
+    const title = ROUTE_TITLES[route] || "sbox-panel";
+    document.title =
+      viewMode === "node" && activeNode
+        ? `${activeNode.name} · ${title} · sbox-panel`
+        : `${title} · sbox-panel`;
+  }, [route, viewMode, activeNode]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const nextRoute = parseRoute();
+      setRoute(nextRoute);
+      const qsNode = new URLSearchParams(window.location.search).get("node");
+      if (qsNode) {
+        const parsed = Number.parseInt(qsNode, 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          setActiveNodeId(parsed);
+        }
+      }
+    };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [setActiveNodeId]);
 
-  const navigate = useCallback((next: AppRoute) => {
-    setRoute(next);
-    const targetUrl = buildAppUrl(next);
-    if (window.location.pathname !== targetUrl) {
-      window.history.pushState(null, "", targetUrl);
-    }
-  }, []);
+  const navigate = useCallback(
+    (next: AppRoute, search?: string) => {
+      setRoute(next);
+      const nextViewMode = getViewMode(next);
+      const params = new URLSearchParams(search ? search.replace(/^\?/, "") : "");
+      if (nextViewMode === "node" && !params.has("node") && activeNodeId > 0) {
+        params.set("node", String(activeNodeId));
+      }
+      const qs = params.toString();
+      const targetUrl = `${buildAppUrl(next)}${qs ? `?${qs}` : ""}`;
+      if (window.location.pathname + window.location.search !== targetUrl) {
+        window.history.pushState(null, "", targetUrl);
+      }
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    },
+    [activeNodeId],
+  );
 
   return (
     <AppShell route={route} onNavigate={navigate}>

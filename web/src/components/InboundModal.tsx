@@ -469,10 +469,16 @@ export function InboundModal({
       let saved: InboundItem;
       if (editing) {
         saved = await api.updateInbound(editing.id, payload);
-        toast.success("入站节点已更新", "已重新编译并应用配置");
+        toast.success(
+          "入站已更新",
+          nodeOffline ? "已保存至主控，节点上线后自动同步生效" : "已提交编译配置",
+        );
       } else {
         saved = await api.createInbound(payload);
-        toast.success("入站节点已创建", "已自动编译并生效");
+        toast.success(
+          "入站已创建",
+          nodeOffline ? "已保存至主控，节点上线后自动同步生效" : "已提交编译配置",
+        );
       }
       onClose();
       await onSaved(saved);

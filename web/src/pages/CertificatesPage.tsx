@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -81,7 +81,9 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
 
   const nodeOffline = activeNode ? !activeNode.online : false;
   const [renewingId, setRenewingId] = useState<number | null>(null);
+  const [confirmDeleteCertId, setConfirmDeleteCertId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const loadSeqRef = useRef(0);
   const [forceDeleteTarget, setForceDeleteTarget] = useState<{
     cert: CertificateItem;
     reason: string;
@@ -127,14 +129,19 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
   const [probeResult, setProbeResult] = useState<RealityProbeResult | null>(null);
 
   const loadCertificates = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await api.listCertificates(activeNodeId);
+      if (seq !== loadSeqRef.current) return;
       setCerts(Array.isArray(res.certificates) ? res.certificates : []);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       toast.error("加载证书列表失败", err instanceof ApiError ? err.message : undefined);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeNodeId, toast]);
 
@@ -526,16 +533,40 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
                             <RefreshCw className="h-3 w-3" />
                             {cert.type === "external" ? "重检" : "续期"}
                           </Button>
-                          <Button
-                            variant="danger"
-                            size="xs"
-                            loading={deletingId === cert.id}
-                            disabled={renewingId !== null || deletingId !== null}
-                            onClick={() => void handleDelete(cert, false)}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            删除
-                          </Button>
+                          {confirmDeleteCertId === cert.id ? (
+                            <div className="inline-flex items-center gap-1 rounded border border-danger/45 bg-danger/10 px-2 py-0.5">
+                              <span className="text-[11px] text-danger">确认删除？</span>
+                              <Button
+                                variant="danger"
+                                size="xs"
+                                loading={deletingId === cert.id}
+                                onClick={() => {
+                                  setConfirmDeleteCertId(null);
+                                  void handleDelete(cert, false);
+                                }}
+                              >
+                                确认
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => setConfirmDeleteCertId(null)}
+                              >
+                                取消
+                              </Button>
+                            </div>
+                          ) : (
+                            <Button
+                              variant="danger"
+                              size="xs"
+                              loading={deletingId === cert.id}
+                              disabled={renewingId !== null || deletingId !== null}
+                              onClick={() => setConfirmDeleteCertId(cert.id)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              删除
+                            </Button>
+                          )}
                         </div>
                       </td>
                     </tr>

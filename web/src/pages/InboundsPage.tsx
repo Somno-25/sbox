@@ -33,7 +33,6 @@ import {
   Switch,
 } from "@/components/ui/primitives";
 import { InboundModal, PROTOCOL_OPTIONS } from "@/components/InboundModal";
-import { NodeScopeBanner } from "@/components/NodeScopeBanner";
 import type { AppRoute } from "@/components/AppShell";
 import type {
   CertificateItem,
@@ -83,8 +82,8 @@ function describeSecurity(ib: InboundItem, certMap: Map<number, CertificateItem>
   return s.auth_enabled === false ? "无认证" : "成员认证";
 }
 
-export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) => void }) {
-  const { activeNodeId, activeNode } = useNode();
+export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route: AppRoute, search?: string) => void }) {
+  const { activeNodeId, activeNode, refreshNodes } = useNode();
   const toast = useToast();
   const [inbounds, setInbounds] = useState<InboundItem[]>([]);
   const [certificates, setCertificates] = useState<CertificateItem[]>([]);
@@ -110,8 +109,10 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
   const [checkingAllPorts, setCheckingAllPorts] = useState(false);
   const [expandedHintId, setExpandedHintId] = useState<number | null>(null);
   const pendingTimersRef = useRef<number[]>([]);
+  const loadSeqRef = useRef(0);
 
   const nodeOffline = activeNode ? !activeNode.online : false;
+  const coreNotReady = nodeOffline || (activeNode ? !activeNode.core_running : false);
 
   useEffect(() => {
     setPortResults({});
@@ -127,6 +128,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
   }, []);
 
   const loadAll = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const [ibRes, certRes, memRes] = await Promise.all([
@@ -134,13 +136,17 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
         api.listCertificates(activeNodeId).catch(() => ({ certificates: [] })),
         api.listMembers().catch(() => ({ members: [] })),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setInbounds(Array.isArray(ibRes.inbounds) ? ibRes.inbounds : []);
       setCertificates(Array.isArray(certRes.certificates) ? certRes.certificates : []);
       setMembers(Array.isArray(memRes.members) ? memRes.members : []);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       toast.error("加载入站节点失败", err instanceof ApiError ? err.message : undefined);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeNodeId, toast]);
 
@@ -264,7 +270,11 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
       setInbounds((prev) => prev.map((item) => (item.id === ib.id ? updated : item)));
       toast.success(
         updated.enabled ? `已启用入站 ${ib.name}` : `已停用入站 ${ib.name}`,
-        "配置已重新编译并应用",
+        nodeOffline
+          ? "已保存至主控，节点重新上线后自动同步生效"
+          : coreNotReady
+            ? "已保存配置，请启动或安装 sing-box 核心后生效"
+            : "配置已重新编译并应用",
       );
       if (updated.enabled && !nodeOffline) {
         scheduleAutoPortCheck(updated.id);
@@ -283,7 +293,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
   };
 
   const handleInboundSaved = async (saved?: InboundItem) => {
-    await loadAll();
+    await Promise.all([loadAll(), refreshNodes()]);
     if (saved && saved.enabled && !nodeOffline) {
       scheduleAutoPortCheck(saved.id);
     }
@@ -296,6 +306,7 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
       setInbounds((prev) => prev.filter((item) => item.id !== ib.id));
       setConfirmDeleteId(null);
       toast.success("已删除入站节点", ib.name);
+      void refreshNodes();
     } catch (err) {
       toast.error("删除入站失败", err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -333,21 +344,16 @@ export function InboundsPage({ onNavigate }: { onNavigate?: (route: AppRoute) =>
 
   return (
     <div className="space-y-5">
-      <NodeScopeBanner
-        onNavigate={onNavigate}
-        offlineHint="当前远程节点离线：您仍可编辑和保存该节点的入站配置，Agent 重新上线后主控将自动推送并热重载。"
-      />
-
-      {/* Unified summary strip */}
-      <div className="grid divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      {/* Unified summary strip (2x2 on mobile, 4 cols on desktop) */}
+      <div className="grid grid-cols-2 divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-3">
-          <div className="text-[11px] text-ink-muted">入站节点总数</div>
+          <div className="text-[11px] text-ink-muted">入站总数</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">
             {inbounds.length}
           </div>
         </div>
         <div className="px-4 py-3">
-          <div className="text-[11px] text-ink-muted">活跃监听中</div>
+          <div className="text-[11px] text-ink-muted">已启用入站</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ok tabular-nums">
             {summary.active}
           </div>

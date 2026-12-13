@@ -207,9 +207,9 @@ export function SetupPage() {
               </Field>
 
               <Field
-                label="实例标识（可选）"
+                label="本机节点名称（可选）"
                 htmlFor="setup-instance-id"
-                hint="如 jp-tokyo-1，用于标识当前 VPS 节点"
+                hint="如 hw-sg，将作为本机节点名显示在集群与客户端订阅中，留空默认使用主机名"
               >
                 <Input
                   id="setup-instance-id"
@@ -285,7 +285,7 @@ export function SetupPage() {
             <div className="flex items-center justify-between border-t border-hairline pt-4">
               <span className="flex items-center gap-1.5 text-xs text-ink-muted">
                 <Check className="h-3.5 w-3.5 text-ok" />
-                初始化后可在「安全与设置」启用 TOTP 两步验证
+                初始化后可在「面板设置」启用 Passkey 通行密钥或 TOTP 两步验证
               </span>
               <Button type="submit" variant="primary" loading={submitting}>
                 完成初始化并进入面板

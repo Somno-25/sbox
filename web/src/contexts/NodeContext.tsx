@@ -24,6 +24,11 @@ const NodeContext = createContext<NodeContextValue | null>(null);
 
 function readInitialNodeId(): number {
   try {
+    const qsNode = new URLSearchParams(window.location.search).get("node");
+    if (qsNode) {
+      const parsed = Number.parseInt(qsNode, 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = Number.parseInt(raw, 10);

@@ -13,6 +13,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
+import { buildAppUrl } from "@/lib/basePath";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDateTime } from "@/lib/format";
@@ -393,7 +394,13 @@ export function MembersPage() {
                       { k: "pwd", label: "通用密码", val: m.password },
                       { k: "ss16", label: "SS-2022 (128)", val: m.ss2022_key16 },
                       { k: "ss32", label: "SS-2022 (256)", val: m.ss2022_key32 },
-                      { k: "sub", label: "订阅 Token", val: m.sub_token },
+                      {
+                        k: "sub",
+                        label: "直连订阅链接",
+                        val: m.sub_token
+                          ? `${window.location.origin}${buildAppUrl(`/sub/${m.sub_token}`)}`
+                          : "",
+                      },
                     ].map((cred) => {
                       const copyId = `${m.id}-${cred.k}`;
                       return (

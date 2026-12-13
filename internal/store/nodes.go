@@ -240,7 +240,7 @@ func (s *Store) ensureLocalNode(ctx context.Context) error {
 		INSERT INTO nodes (
 			id, name, is_local, token, public_ipv4, public_ipv6,
 			override_patch, log_level, github_proxy, note
-		) VALUES (1, ?, 1, '', ?, ?, ?, ?, ?, 'Local Master Node')
+		) VALUES (1, ?, 1, '', ?, ?, ?, ?, ?, '本机主控')
 	`,
 		name,
 		strings.TrimSpace(all[model.SettingPublicIPv4]),

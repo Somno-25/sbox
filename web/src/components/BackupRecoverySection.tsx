@@ -541,7 +541,7 @@ export function BackupRecoverySection() {
                   htmlFor="rb-token"
                   hint={
                     remoteCfg?.has_token
-                      ? "已加密存储 Token；留空保持原 Token 不变"
+                      ? "已保存 Token（服务端存储）；留空保持原 Token 不变"
                       : "需具备私有仓库 Contents 或 Gist 读写权限"
                   }
                 >

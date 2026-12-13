@@ -110,8 +110,8 @@ export function ConnectionsPage({ onNavigate }: { onNavigate?: (route: AppRoute)
     <div className="space-y-4">
       <NodeScopeBanner onNavigate={onNavigate} />
 
-      {/* Compact stats summary bar */}
-      <div className="grid divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      {/* Compact stats summary bar (2x2 on mobile, 4 cols on desktop) */}
+      <div className="grid grid-cols-2 divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-3">
           <div className="text-[11px] text-ink-muted">匹配活跃连接</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">

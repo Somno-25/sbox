@@ -28,7 +28,13 @@ interface CoreLogsPageProps {
   onNavigate?: (route: AppRoute) => void;
 }
 
-function resolveInitialSubTab(route: AppRoute | undefined, hasCoreError: boolean): StatusSubTab {
+function readTabFromURL(route: AppRoute | undefined, hasCoreError: boolean): StatusSubTab {
+  if (typeof window !== "undefined") {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "overview" || t === "logs" || t === "connections" || t === "config") {
+      return t;
+    }
+  }
   if (route === "/connections") return "connections";
   if (route === "/node/dashboard") return "overview";
   if (hasCoreError) return "logs";
@@ -43,17 +49,23 @@ export function CoreLogsPage({ live, route, onNavigate }: CoreLogsPageProps) {
   const coreRunning = Boolean(core?.running) && !nodeOffline;
   const hasCoreError = Boolean(core?.last_error);
 
-  const [activeTab, setActiveTab] = useState<StatusSubTab>(() =>
-    resolveInitialSubTab(route, hasCoreError),
+  const [activeTab, setActiveTabState] = useState<StatusSubTab>(() =>
+    readTabFromURL(route, hasCoreError),
   );
 
+  const setActiveTab = (next: StatusSubTab) => {
+    setActiveTabState(next);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", next);
+    window.history.pushState(null, "", `${window.location.pathname}?${params.toString()}`);
+  };
+
   useEffect(() => {
-    if (route === "/connections") {
-      setActiveTab("connections");
-    } else if (route === "/node/dashboard") {
-      setActiveTab("overview");
-    }
-  }, [route]);
+    const syncFromURL = () => setActiveTabState(readTabFromURL(route, hasCoreError));
+    syncFromURL();
+    window.addEventListener("popstate", syncFromURL);
+    return () => window.removeEventListener("popstate", syncFromURL);
+  }, [route, hasCoreError]);
 
   const activeConns = metrics?.active_connections ?? 0;
 

@@ -1,21 +1,41 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Cloud, GitBranch, Layers } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { NodeScopeBanner } from "@/components/NodeScopeBanner";
 import { UpstreamsProxiesTab } from "@/components/routing/UpstreamsProxiesTab";
 import { WarpOutboundsTab } from "@/components/routing/WarpOutboundsTab";
 import { VisualRoutingTab } from "@/components/routing/VisualRoutingTab";
 import type { AppRoute } from "@/components/AppShell";
 
-type RoutingTab = "upstreams" | "warp" | "rules";
+type RoutingTab = "rules" | "upstreams" | "warp";
 
 interface RoutingPageProps {
-  onNavigate?: (route: AppRoute) => void;
+  onNavigate?: (route: AppRoute, search?: string) => void;
+}
+
+function readRoutingTabFromURL(): RoutingTab {
+  if (typeof window !== "undefined") {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t === "rules" || t === "upstreams" || t === "warp") return t;
+  }
+  return "rules";
 }
 
 export function RoutingPage({ onNavigate }: RoutingPageProps) {
-  const [activeTab, setActiveTab] = useState<RoutingTab>("upstreams");
+  const [activeTab, setActiveTabState] = useState<RoutingTab>(() => readRoutingTabFromURL());
   const [refreshSignal, setRefreshSignal] = useState(0);
+
+  const setActiveTab = (next: RoutingTab) => {
+    setActiveTabState(next);
+    const params = new URLSearchParams(window.location.search);
+    params.set("tab", next);
+    window.history.pushState(null, "", `${window.location.pathname}?${params.toString()}`);
+  };
+
+  useEffect(() => {
+    const onPop = () => setActiveTabState(readRoutingTabFromURL());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const notifyOutboundsChanged = () => {
     setRefreshSignal((n) => n + 1);
@@ -23,18 +43,13 @@ export function RoutingPage({ onNavigate }: RoutingPageProps) {
 
   return (
     <div className="space-y-5">
-      <NodeScopeBanner
-        onNavigate={onNavigate}
-        offlineHint="当前远程节点离线：仍可编辑上游订阅、自定义出站与分流规则（Agent 重连后自动下发），但无法实时拉取 Clash API 策略组测速。"
-      />
-
-      {/* Segmented 3-tab navigation bar */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-hairline">
+      {/* Segmented 3-tab navigation bar (most-used Visual Routing Rules first) */}
+      <div role="tablist" className="flex flex-wrap items-center gap-1 border-b border-hairline">
         {(
           [
+            { id: "rules", label: "VPS 出站分流规则", icon: GitBranch },
             { id: "upstreams", label: "上游订阅与落地切换", icon: Layers },
             { id: "warp", label: "一键 WARP 与自定义出站", icon: Cloud },
-            { id: "rules", label: "可视化分流规则", icon: GitBranch },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -43,6 +58,8 @@ export function RoutingPage({ onNavigate }: RoutingPageProps) {
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
               className={cn(
                 "-mb-px inline-flex items-center gap-2 border-b-2 px-4 py-2.5 text-sm font-medium transition-colors",

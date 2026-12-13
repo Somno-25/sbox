@@ -25,7 +25,7 @@ import type { AppRoute } from "@/components/AppShell";
 
 interface NodeWorkbenchProps {
   route: AppRoute;
-  onNavigate: (route: AppRoute) => void;
+  onNavigate: (route: AppRoute, search?: string) => void;
   live: DashboardLiveState;
   children: React.ReactNode;
 }
@@ -79,6 +79,7 @@ export function NodeWorkbench({
 
   const [copiedIp, setCopiedIp] = useState(false);
   const [coreBusy, setCoreBusy] = useState<"start" | "restart" | null>(null);
+  const [confirmRestart, setConfirmRestart] = useState(false);
 
   const nodeOffline = activeNode ? !activeNode.online : false;
   const coreRunning = Boolean(core?.running) && !nodeOffline;
@@ -212,16 +213,40 @@ export function NodeWorkbench({
             </Badge>
 
             {!nodeOffline && coreRunning && (
-              <Button
-                variant="outline"
-                size="xs"
-                loading={coreBusy === "restart"}
-                disabled={coreBusy !== null || Boolean(core?.upgrading)}
-                onClick={() => void handleQuickCoreAction("restart")}
-              >
-                <RotateCw className="h-3 w-3" />
-                重启
-              </Button>
+              confirmRestart ? (
+                <div className="inline-flex items-center gap-1 rounded border border-warn/45 bg-warn/10 px-2 py-0.5 text-[11px]">
+                  <span className="text-warn">确认重启核心？</span>
+                  <Button
+                    variant="danger"
+                    size="xs"
+                    loading={coreBusy === "restart"}
+                    onClick={() => {
+                      setConfirmRestart(false);
+                      void handleQuickCoreAction("restart");
+                    }}
+                  >
+                    确认
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setConfirmRestart(false)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  loading={coreBusy === "restart"}
+                  disabled={coreBusy !== null || Boolean(core?.upgrading)}
+                  onClick={() => setConfirmRestart(true)}
+                >
+                  <RotateCw className="h-3 w-3" />
+                  重启
+                </Button>
+              )
             )}
 
             {!nodeOffline && !coreRunning && !binaryMissing && (
@@ -239,12 +264,12 @@ export function NodeWorkbench({
 
             {binaryMissing && (
               <Button
-                variant="secondary"
+                variant="primary"
                 size="xs"
-                onClick={() => onNavigate("/")}
-                title="前往集群总览安装或升级 sing-box 核心"
+                onClick={() => onNavigate("/", "installCore=1")}
+                title="前往集群总览打开安装核心弹窗"
               >
-                去主面板安装核心
+                安装核心
                 <ArrowUpRight className="h-3 w-3" />
               </Button>
             )}
@@ -266,7 +291,10 @@ export function NodeWorkbench({
         )}
 
         {/* 4 Pure Workload Horizontal Tabs */}
-        <div className="flex flex-wrap items-center gap-1 border-t border-hairline bg-recessed/40 px-3">
+        <div
+          role="tablist"
+          className="flex flex-wrap items-center gap-1 border-t border-hairline bg-recessed/40 px-3"
+        >
           {WORKBENCH_TABS.map((tab) => {
             const Icon = tab.icon;
             const active = tab.matchRoutes.includes(route);
@@ -274,6 +302,8 @@ export function NodeWorkbench({
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => onNavigate(tab.route)}
                 className={cn(
                   "-mb-px inline-flex items-center gap-2 border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors",

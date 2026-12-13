@@ -18,7 +18,6 @@ import type {
   DetectPublicIPResponse,
   EnablePanelSelfSignedHTTPSResponse,
   ExtraOutboundItem,
-  GenerateAccessKeyResponse,
   InboundDefaultsResponse,
   InboundItem,
   InboundLinksResponse,
@@ -228,13 +227,6 @@ export const api = {
       skipAuthRedirect: true,
     }),
 
-  loginWithAccessKey: (accessKey: string) =>
-    request<LoginResponse>("/auth/login/access-key", {
-      method: "POST",
-      body: { access_key: accessKey },
-      skipAuthRedirect: true,
-    }),
-
   beginPasskeyLogin: () =>
     request<PasskeyRequestOptionsJSON>("/auth/passkey/login/begin", {
       method: "POST",
@@ -286,16 +278,6 @@ export const api = {
     }),
 
   listPasskeys: () => request<PasskeyStatusResponse>("/auth/passkeys"),
-
-  generateAccessKey: () =>
-    request<GenerateAccessKeyResponse>("/auth/access-key/generate", {
-      method: "POST",
-    }),
-
-  revokeAccessKey: () =>
-    request<{ ok?: boolean; password_login_re_enabled?: boolean }>("/auth/access-key", {
-      method: "DELETE",
-    }),
 
   beginPasskeyRegister: () =>
     request<PasskeyCreateOptionsJSON>("/auth/passkeys/register/begin", {

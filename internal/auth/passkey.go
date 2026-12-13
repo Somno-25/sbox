@@ -138,7 +138,7 @@ func ValidateRPID(host string) (string, error) {
 		return "", errors.New("empty host")
 	}
 	if net.ParseIP(h) != nil {
-		return "", errors.New("WebAuthn Passkey 不支持纯 IP 地址，请通过域名 + HTTPS 访问，或使用「专属通行证密钥」")
+		return "", errors.New("WebAuthn 通行密钥不支持纯 IP 地址，请通过域名 + HTTPS 访问面板")
 	}
 	return h, nil
 }

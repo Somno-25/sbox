@@ -454,18 +454,13 @@ func (s *Server) handleRemoteBackupRestore(w http.ResponseWriter, r *http.Reques
 
 	confirmSecret := req.ConfirmSecret
 	if strings.TrimSpace(confirmSecret) == "" {
-		writeError(w, http.StatusUnauthorized, "远端恢复属于高危操作，请输入当前管理员密码或专属通行证密钥进行二次验证")
+		writeError(w, http.StatusUnauthorized, "远端恢复属于高危操作，请输入当前管理员密码进行二次验证")
 		return
 	}
 	pwHash, _ := s.store.GetSettingDefault(ctx, model.SettingAdminPasswordHash, "")
-	akHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
 	pwOK, _ := auth.VerifyPassword(confirmSecret, pwHash)
-	akOK := false
-	if !pwOK && strings.TrimSpace(akHash) != "" {
-		akOK, _ = auth.VerifyPassword(strings.TrimSpace(confirmSecret), akHash)
-	}
-	if !pwOK && !akOK {
-		writeError(w, http.StatusUnauthorized, "二次验证失败：管理员密码或通行证密钥不正确")
+	if !pwOK {
+		writeError(w, http.StatusUnauthorized, "二次验证失败：当前管理员密码不正确")
 		return
 	}
 

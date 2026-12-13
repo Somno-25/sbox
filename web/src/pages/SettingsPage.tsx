@@ -88,11 +88,8 @@ export function SettingsPage() {
   const [httpsConfirmOpen, setHttpsConfirmOpen] = useState(false);
   const [enablingHttps, setEnablingHttps] = useState(false);
 
-  // Passkeys & Access Key state
+  // Passkeys state
   const [passkeyStatus, setPasskeyStatus] = useState<PasskeyStatusResponse | null>(null);
-  const [generatedAccessKey, setGeneratedAccessKey] = useState<string | null>(null);
-  const [copiedAccessKey, setCopiedAccessKey] = useState(false);
-  const [accessKeyBusy, setAccessKeyBusy] = useState(false);
   const [newPasskeyName, setNewPasskeyName] = useState("");
   const [addingPasskey, setAddingPasskey] = useState(false);
   const [deletingPasskeyId, setDeletingPasskeyId] = useState<string | null>(null);
@@ -250,49 +247,6 @@ export function SettingsPage() {
     }
   };
 
-  const handleGenerateAccessKey = async () => {
-    setAccessKeyBusy(true);
-    try {
-      const res = await api.generateAccessKey();
-      setGeneratedAccessKey(res.access_key);
-      toast.success("已生成专属通行证密钥", "请立即复制妥善保存，离开页面后将不再展示明文");
-      await Promise.all([refreshPasskeys(), refreshAuth()]);
-    } catch (err) {
-      toast.error("生成通行证密钥失败", err instanceof ApiError ? err.message : undefined);
-    } finally {
-      setAccessKeyBusy(false);
-    }
-  };
-
-  const handleCopyAccessKey = async () => {
-    if (!generatedAccessKey) return;
-    const ok = await copyToClipboard(generatedAccessKey);
-    if (ok) {
-      setCopiedAccessKey(true);
-      toast.info("已复制专属通行证密钥");
-      window.setTimeout(() => setCopiedAccessKey(false), 1800);
-    } else {
-      toast.error("复制失败");
-    }
-  };
-
-  const handleRevokeAccessKey = async () => {
-    setAccessKeyBusy(true);
-    try {
-      const res = await api.revokeAccessKey();
-      setGeneratedAccessKey(null);
-      toast.success(
-        "已吊销专属通行证密钥",
-        res.password_login_re_enabled ? "由于无剩余通行证，已自动恢复普通密码登录防锁定" : undefined,
-      );
-      await Promise.all([refreshPasskeys(), refreshAuth()]);
-    } catch (err) {
-      toast.error("吊销失败", err instanceof ApiError ? err.message : undefined);
-    } finally {
-      setAccessKeyBusy(false);
-    }
-  };
-
   const handleRegisterPasskey = async () => {
     setAddingPasskey(true);
     try {
@@ -341,7 +295,7 @@ export function SettingsPage() {
       );
       toast.success(
         res.password_login_disabled ? "已禁用普通账号密码登录" : "已恢复普通账号密码登录",
-        res.password_login_disabled ? "此后仅可通过通行证密钥或系统通行密钥登录" : undefined,
+        res.password_login_disabled ? "此后仅可通过系统通行密钥 (Passkey) 登录" : undefined,
       );
       await refreshAuth();
     } catch (err) {
@@ -474,9 +428,7 @@ export function SettingsPage() {
     }
   };
 
-  const hasAnyPasskey =
-    Boolean(passkeyStatus?.access_key_configured) ||
-    (passkeyStatus?.passkeys?.length ?? 0) > 0;
+  const hasAnyPasskey = (passkeyStatus?.passkeys?.length ?? 0) > 0;
 
   return (
     <div className="space-y-5">
@@ -768,178 +720,88 @@ export function SettingsPage() {
       {/* Tab 2: Account Security, Passkeys & Access Key */}
       {activeTab === "security" && (
         <div className="space-y-5">
-          {/* Hero Card: Login Passkey & Access Key Management */}
+          {/* Hero Card: WebAuthn System Passkeys */}
           <Panel
-            title="登录通行证（系统通行密钥 & 专属通行证密钥）"
-            description="使用高强度通行证或系统指纹/面容替代传统账密登录，配置后可一键关闭普通密码登录彻底防爆破"
+            title="系统通行密钥（WebAuthn Passkey）"
+            description="使用 Windows Hello / Face ID / 1Password 硬件级无密码防钓鱼登录，绑定后可一键关闭普通密码登录彻底防爆破"
             actions={
               <Badge tone={hasAnyPasskey ? "ok" : "neutral"}>
-                {hasAnyPasskey ? "已配置通行证" : "未配置"}
+                {hasAnyPasskey
+                  ? `已绑定 ${passkeyStatus?.passkeys?.length ?? 0} 个设备`
+                  : "未绑定"}
               </Badge>
             }
           >
-            <div className="space-y-5">
-              {/* 1. Access Key (Works on both bare IP & domain) */}
-              <div className="space-y-3 rounded-md border border-hairline bg-recessed/60 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2 text-xs font-semibold text-ink">
-                      <KeyRound className="h-3.5 w-3.5 text-accent" />
-                      <span>专属通行证密钥（Access Key）</span>
-                      <Badge tone="accent">裸 IP & 域名通用</Badge>
-                    </div>
-                    <p className="mt-1 text-[11px] text-ink-secondary">
-                      生成一串 256 位随机通行证密钥，服务端仅存 Argon2id 哈希；登录页粘贴即可直接进入面板。
-                    </p>
-                  </div>
+            <div className="space-y-4">
+              {webAuthn.supported ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    value={newPasskeyName}
+                    onChange={(e) => setNewPasskeyName(e.target.value)}
+                    placeholder="设备名称（如 MacBook / Windows Hello）"
+                    className="max-w-xs text-xs"
+                  />
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    loading={addingPasskey}
+                    onClick={() => void handleRegisterPasskey()}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    绑定当前设备通行密钥
+                  </Button>
+                </div>
+              ) : (
+                <div className="rounded-md border border-warn/35 bg-warn/10 px-3 py-2 text-xs text-ink-secondary">
+                  <span className="font-medium text-warn">当前地址无法调用系统通行密钥：</span>
+                  {webAuthn.reason}
+                </div>
+              )}
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="xs"
-                      loading={accessKeyBusy}
-                      onClick={() => void handleGenerateAccessKey()}
+              {(passkeyStatus?.passkeys?.length ?? 0) > 0 && (
+                <div className="divide-y divide-hairline overflow-hidden rounded-md border border-hairline bg-recessed/50 text-xs">
+                  {passkeyStatus!.passkeys.map((pk) => (
+                    <div
+                      key={pk.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
                     >
-                      <RefreshCw className="h-3 w-3" />
-                      {passkeyStatus?.access_key_configured ? "重新生成（轮换）" : "生成通行证密钥"}
-                    </Button>
-                    {passkeyStatus?.access_key_configured && (
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 font-medium text-ink">
+                          <Fingerprint className="h-3.5 w-3.5 text-accent" />
+                          <span>{pk.name}</span>
+                          <Badge tone="neutral" className="font-mono text-[10px]">
+                            {pk.alg === -7 ? "ES256" : "RS256"}
+                          </Badge>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-ink-muted">
+                          绑定于 {formatDateTime(pk.created_at)}
+                          {pk.last_used_at ? ` · 最近使用 ${formatDateTime(pk.last_used_at)}` : ""}
+                        </div>
+                      </div>
                       <Button
                         type="button"
                         variant="danger"
                         size="xs"
-                        loading={accessKeyBusy}
-                        onClick={() => void handleRevokeAccessKey()}
+                        loading={deletingPasskeyId === pk.id}
+                        onClick={() => void handleDeletePasskey(pk.id, pk.name)}
                       >
                         <Trash2 className="h-3 w-3" />
-                        吊销
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                {passkeyStatus?.access_key_configured && !generatedAccessKey && (
-                  <div className="flex items-center gap-2 text-xs text-ink-secondary">
-                    <span className="text-ink-muted">当前已生效密钥：</span>
-                    <code className="rounded border border-hairline bg-surface px-2 py-0.5 font-mono text-ink">
-                      {passkeyStatus.access_key_hint || "sbox_ak_••••"}
-                    </code>
-                  </div>
-                )}
-
-                {generatedAccessKey && (
-                  <div className="space-y-2 rounded-md border border-ok/45 bg-ok/10 p-3">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-ok">
-                        新通行证密钥已生成（仅展示这一次，请立即保存）：
-                      </span>
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="xs"
-                        onClick={() => void handleCopyAccessKey()}
-                      >
-                        {copiedAccessKey ? (
-                          <Check className="h-3 w-3" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        {copiedAccessKey ? "已复制" : "复制密钥"}
+                        移除
                       </Button>
                     </div>
-                    <code className="block break-all rounded border border-hairline bg-surface px-3 py-2 font-mono text-xs text-ink">
-                      {generatedAccessKey}
-                    </code>
-                  </div>
-                )}
-              </div>
-
-              {/* 2. WebAuthn System Passkeys (Windows Hello / Face ID / 1Password) */}
-              <div className="space-y-3 rounded-md border border-hairline bg-recessed/60 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2 text-xs font-semibold text-ink">
-                      <Fingerprint className="h-3.5 w-3.5 text-accent" />
-                      <span>系统通行密钥（WebAuthn Passkey）</span>
-                      <Badge tone="neutral">Windows Hello / Face ID / 1Password</Badge>
-                    </div>
-                    <p className="mt-1 text-[11px] text-ink-secondary">
-                      基于硬件级非对称加密的防钓鱼无密码登录（需通过域名 + HTTPS 访问面板）。
-                    </p>
-                  </div>
+                  ))}
                 </div>
+              )}
 
-                {webAuthn.supported ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Input
-                      value={newPasskeyName}
-                      onChange={(e) => setNewPasskeyName(e.target.value)}
-                      placeholder="设备名称（如 MacBook / Windows Hello）"
-                      className="max-w-xs text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      loading={addingPasskey}
-                      onClick={() => void handleRegisterPasskey()}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      绑定当前设备通行密钥
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="rounded-md border border-warn/35 bg-warn/10 px-3 py-2 text-xs text-ink-secondary">
-                    <span className="font-medium text-warn">当前地址无法调用系统通行密钥：</span>
-                    {webAuthn.reason}
-                  </div>
-                )}
-
-                {(passkeyStatus?.passkeys?.length ?? 0) > 0 && (
-                  <div className="divide-y divide-hairline overflow-hidden rounded-md border border-hairline bg-surface text-xs">
-                    {passkeyStatus!.passkeys.map((pk) => (
-                      <div
-                        key={pk.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 font-medium text-ink">
-                            <Fingerprint className="h-3.5 w-3.5 text-accent" />
-                            <span>{pk.name}</span>
-                            <Badge tone="neutral" className="font-mono text-[10px]">
-                              {pk.alg === -7 ? "ES256" : "RS256"}
-                            </Badge>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-ink-muted">
-                            绑定于 {formatDateTime(pk.created_at)}
-                            {pk.last_used_at ? ` · 最近使用 ${formatDateTime(pk.last_used_at)}` : ""}
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="danger"
-                          size="xs"
-                          loading={deletingPasskeyId === pk.id}
-                          onClick={() => void handleDeletePasskey(pk.id, pk.name)}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          移除
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* 3. Ultimate Anti-Brute-Force Switch: Disable Password Login */}
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-hairline bg-surface px-4 py-3 text-xs">
+              {/* Anti-Brute-Force Switch: Disable Password Login */}
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-hairline bg-recessed/60 px-4 py-3 text-xs">
                 <div>
                   <div className="font-semibold text-ink">禁用普通账号密码登录（防爆破推荐）</div>
                   <div className="mt-0.5 text-[11px] text-ink-muted">
                     {hasAnyPasskey
-                      ? "开启后登录页将隐藏账密入口，仅接受上方通行证密钥或系统通行密钥登录（遗失可通过 sbox-panel reset-auth 恢复）"
-                      : "请先在上方生成「专属通行证密钥」或绑定至少 1 个「系统通行密钥」后方可开启"}
+                      ? "开启后登录页将隐藏账密入口，仅接受系统通行密钥 (Passkey) 登录（遗失可通过 sbox-panel reset-auth 恢复）"
+                      : "请先绑定至少 1 个系统通行密钥 (Passkey) 后方可开启"}
                   </div>
                 </div>
                 <Switch

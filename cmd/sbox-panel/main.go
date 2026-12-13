@@ -693,8 +693,6 @@ func runResetAuth(args []string) error {
 		updates[model.SettingTOTPPendingSecret] = ""
 	}
 	if *clearPasskeys {
-		updates[model.SettingAccessKeyHash] = ""
-		updates[model.SettingAccessKeyHint] = ""
 		updates[model.SettingPasskeysJSON] = "[]"
 	}
 

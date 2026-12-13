@@ -6,7 +6,6 @@ export interface AuthStatusResponse {
   base_path: string;
   panel_version?: string;
   password_login_disabled?: boolean;
-  has_access_key?: boolean;
   passkey_count?: number;
 }
 
@@ -20,15 +19,8 @@ export interface PasskeyItem {
 }
 
 export interface PasskeyStatusResponse {
-  access_key_configured: boolean;
-  access_key_hint: string;
   password_login_disabled: boolean;
   passkeys: PasskeyItem[];
-}
-
-export interface GenerateAccessKeyResponse {
-  access_key: string;
-  hint: string;
 }
 
 export interface EnablePanelSelfSignedHTTPSResponse {

@@ -26,7 +26,7 @@ export function getWebAuthnAvailability(): {
   if (isIpHostname(window.location.hostname)) {
     return {
       supported: false,
-      reason: "浏览器规范不支持对纯 IP 地址绑定系统通行密钥，请通过域名 + HTTPS 访问，或直接使用上方的「专属通行证密钥」",
+      reason: "浏览器规范不支持对纯 IP 地址绑定系统通行密钥，请通过域名 + HTTPS 访问面板",
     };
   }
   if (typeof window.PublicKeyCredential === "undefined" || !navigator.credentials) {

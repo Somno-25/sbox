@@ -231,7 +231,7 @@ export function BackupRecoverySection() {
     e.preventDefault();
     if (!restoreEntry) return;
     if (!remoteRestoreSecret.trim()) {
-      toast.error("请输入当前管理员密码或专属通行证密钥完成二次验证");
+      toast.error("请输入当前管理员密码完成二次验证");
       return;
     }
     setRestoringRemote(true);
@@ -761,14 +761,14 @@ export function BackupRecoverySection() {
           <Field
             label="二次身份验证（必填）"
             htmlFor="rb-restore-secret"
-            hint="输入当前管理员密码或专属通行证密钥（sbox_ak_...）以确认高危恢复操作"
+            hint="输入当前管理员密码以确认高危恢复操作"
           >
             <Input
               id="rb-restore-secret"
               type="password"
               value={remoteRestoreSecret}
               onChange={(e) => setRemoteRestoreSecret(e.target.value)}
-              placeholder="输入管理员密码或通行证密钥"
+              placeholder="输入当前管理员密码"
               className="font-mono text-xs"
               required
             />

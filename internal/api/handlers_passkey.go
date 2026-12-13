@@ -43,11 +43,7 @@ func (s *Server) saveStoredPasskeys(ctx context.Context, list []auth.StoredPassk
 	return s.store.SetSetting(ctx, model.SettingPasskeysJSON, string(b))
 }
 
-func (s *Server) hasAnyPasskeyOrAccessKey(ctx context.Context) bool {
-	akHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
-	if strings.TrimSpace(akHash) != "" {
-		return true
-	}
+func (s *Server) hasAnyPasskey(ctx context.Context) bool {
 	return len(s.loadStoredPasskeys(ctx)) > 0
 }
 
@@ -64,13 +60,6 @@ func requestOrigin(r *http.Request) string {
 		host = "localhost"
 	}
 	return scheme + "://" + host
-}
-
-func maskAccessKey(raw string) string {
-	if len(raw) <= 16 {
-		return "sbox_ak_••••"
-	}
-	return raw[:12] + "••••" + raw[len(raw)-4:]
 }
 
 func (s *Server) rotateJWTSecretAndReissue(ctx context.Context, w http.ResponseWriter, r *http.Request, username string) string {
@@ -93,79 +82,7 @@ func (s *Server) rotateJWTSecretAndReissue(ctx context.Context, w http.ResponseW
 	return fresh
 }
 
-// --- Public Passkey & Access-Key Login Endpoints ---
-
-func (s *Server) handleAuthLoginAccessKey(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	ip := auth.ClientIP(r)
-
-	if allowed, retryAfter := s.limiter.Allow(ip); !allowed {
-		sec := int(math.Ceil(retryAfter.Seconds()))
-		if sec < 1 {
-			sec = 1
-		}
-		w.Header().Set("Retry-After", strconv.Itoa(sec))
-		writeJSON(w, http.StatusTooManyRequests, map[string]any{
-			"error":           "too many failed login attempts, please try again later",
-			"retry_after_sec": sec,
-		})
-		return
-	}
-
-	initVal, _ := s.store.GetSettingDefault(ctx, model.SettingInitialized, "false")
-	if initVal != "true" {
-		writeError(w, http.StatusBadRequest, "panel is not initialized yet")
-		return
-	}
-
-	var req struct {
-		AccessKey string `json:"access_key"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	candidate := strings.TrimSpace(req.AccessKey)
-	storedHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
-	if storedHash == "" {
-		writeError(w, http.StatusBadRequest, "尚未配置专属通行证密钥，请先登录后在「面板设置 → 账号安全」生成")
-		return
-	}
-
-	ok, _ := auth.VerifyPassword(candidate, storedHash)
-	if !ok {
-		if blocked, retryAfter := s.limiter.RecordFailure(ip); blocked {
-			sec := int(math.Ceil(retryAfter.Seconds()))
-			if sec < 1 {
-				sec = 1
-			}
-			w.Header().Set("Retry-After", strconv.Itoa(sec))
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{
-				"error":           "too many failed login attempts, IP temporarily blocked",
-				"retry_after_sec": sec,
-			})
-			return
-		}
-		writeError(w, http.StatusUnauthorized, "通行证密钥无效")
-		return
-	}
-
-	s.limiter.Reset(ip)
-	storedUser, _ := s.store.GetSettingDefault(ctx, model.SettingAdminUsername, "admin")
-	token, err := s.tokens.IssueToken(storedUser)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to issue session token")
-		return
-	}
-	auth.SetAuthCookie(w, token, s.BasePath(), isRequestSecure(r), s.tokens.TTL())
-	if s.telemetry != nil {
-		s.telemetry.PublishLog("info", "panel", "admin signed in with access key from "+ip)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"token":         token,
-		"requires_totp": false,
-	})
-}
+// --- Public WebAuthn Passkey Login Endpoints ---
 
 func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -306,12 +223,10 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// --- Authenticated Passkey, Access-Key & Login-Policy Management ---
+// --- Authenticated Passkey & Login-Policy Management ---
 
 func (s *Server) handleListPasskeys(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	akHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
-	akHint, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHint, "")
 	pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
 	stored := s.loadStoredPasskeys(ctx)
 
@@ -328,68 +243,8 @@ func (s *Server) handleListPasskeys(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_key_configured":   strings.TrimSpace(akHash) != "",
-		"access_key_hint":         akHint,
-		"password_login_disabled": pwDisabled == "true",
+		"password_login_disabled": pwDisabled == "true" && len(stored) > 0,
 		"passkeys":                views,
-	})
-}
-
-func (s *Server) handleGenerateAccessKey(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	rnd, err := store.RandomHex(24)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to generate access key")
-		return
-	}
-	rawKey := "sbox_ak_" + rnd
-	hash, err := auth.HashPassword(rawKey)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to hash access key")
-		return
-	}
-	hint := maskAccessKey(rawKey)
-	if err := s.store.SetSettings(ctx, map[string]string{
-		model.SettingAccessKeyHash: hash,
-		model.SettingAccessKeyHint: hint,
-	}); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save access key")
-		return
-	}
-
-	if s.telemetry != nil {
-		s.telemetry.PublishLog("info", "panel", "admin access key generated/rotated ("+hint+")")
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"access_key": rawKey,
-		"hint":       hint,
-	})
-}
-
-func (s *Server) handleRevokeAccessKey(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	updates := map[string]string{
-		model.SettingAccessKeyHash: "",
-		model.SettingAccessKeyHint: "",
-	}
-	reEnabledPassword := false
-	if len(s.loadStoredPasskeys(ctx)) == 0 {
-		pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
-		if pwDisabled == "true" {
-			updates[model.SettingPasswordLoginDisabled] = "false"
-			reEnabledPassword = true
-		}
-	}
-	if err := s.store.SetSettings(ctx, updates); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to revoke access key")
-		return
-	}
-	if s.telemetry != nil {
-		s.telemetry.PublishLog("info", "panel", "admin access key revoked")
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                        true,
-		"password_login_re_enabled": reEnabledPassword,
 	})
 }
 
@@ -531,13 +386,10 @@ func (s *Server) handleDeletePasskey(w http.ResponseWriter, r *http.Request) {
 
 	reEnabledPassword := false
 	if len(filtered) == 0 {
-		akHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
-		if strings.TrimSpace(akHash) == "" {
-			pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
-			if pwDisabled == "true" {
-				_ = s.store.SetSetting(ctx, model.SettingPasswordLoginDisabled, "false")
-				reEnabledPassword = true
-			}
+		pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
+		if pwDisabled == "true" {
+			_ = s.store.SetSetting(ctx, model.SettingPasswordLoginDisabled, "false")
+			reEnabledPassword = true
 		}
 	}
 
@@ -560,8 +412,8 @@ func (s *Server) handleUpdateLoginPolicy(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if req.PasswordLoginDisabled && !s.hasAnyPasskeyOrAccessKey(ctx) {
-		writeError(w, http.StatusBadRequest, "为防止锁定面板，请先生成专属通行证密钥或绑定至少 1 个系统通行密钥，再关闭普通密码登录")
+	if req.PasswordLoginDisabled && !s.hasAnyPasskey(ctx) {
+		writeError(w, http.StatusBadRequest, "为防止锁定面板，请先绑定至少 1 个系统通行密钥 (Passkey)，再关闭普通密码登录")
 		return
 	}
 

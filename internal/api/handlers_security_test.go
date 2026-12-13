@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestSecurityHardeningAndAccessKeyFlow(t *testing.T) {
+func TestSecurityHardeningAndPasskeyPolicyFlow(t *testing.T) {
 	srv, _, _, _, basePath := newTestServer(t)
 
 	// 1. Setup admin (password >= 8 chars) and verify security headers
@@ -89,61 +89,17 @@ func TestSecurityHardeningAndAccessKeyFlow(t *testing.T) {
 	}
 	token = chgResp.Token
 
-	// 5. Disabling password login without any Access Key or Passkey must be rejected (anti-lockout)
+	// 5. Disabling password login without any Passkey must be rejected (anti-lockout)
 	lockoutRec := authedReq(http.MethodPut, "/api/v1/auth/login-policy", map[string]any{
 		"password_login_disabled": true,
 	}, token)
 	if lockoutRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 when disabling password login without passkey/access-key, got %d", lockoutRec.Code)
+		t.Fatalf("expected 400 when disabling password login without passkey, got %d", lockoutRec.Code)
 	}
 
-	// 6. Generate Access Key, enable password-login-disabled, verify password login is 403 and access key login is 200
-	genRec := authedReq(http.MethodPost, "/api/v1/auth/access-key/generate", nil, token)
-	if genRec.Code != http.StatusOK {
-		t.Fatalf("generate access key failed (%d): %s", genRec.Code, genRec.Body.String())
-	}
-	var genResp struct {
-		AccessKey string `json:"access_key"`
-		Hint      string `json:"hint"`
-	}
-	_ = json.Unmarshal(genRec.Body.Bytes(), &genResp)
-	if genResp.AccessKey == "" {
-		t.Fatalf("expected non-empty access key")
-	}
-
-	polRec := authedReq(http.MethodPut, "/api/v1/auth/login-policy", map[string]any{
-		"password_login_disabled": true,
-	}, token)
-	if polRec.Code != http.StatusOK {
-		t.Fatalf("enable password_login_disabled failed (%d): %s", polRec.Code, polRec.Body.String())
-	}
-
-	pwLoginRec := authedReq(http.MethodPost, "/api/v1/auth/login", map[string]any{
-		"username": "admin",
-		"password": "NewStrongPassword456!",
-	}, "")
-	if pwLoginRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for password login when disabled, got %d", pwLoginRec.Code)
-	}
-
-	akLoginRec := authedReq(http.MethodPost, "/api/v1/auth/login/access-key", map[string]any{
-		"access_key": genResp.AccessKey,
-	}, "")
-	if akLoginRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for access key login, got %d: %s", akLoginRec.Code, akLoginRec.Body.String())
-	}
-
-	// 7. Revoking the last Access Key must auto-re-enable password login (anti-lockout)
-	revRec := authedReq(http.MethodDelete, "/api/v1/auth/access-key", nil, token)
-	if revRec.Code != http.StatusOK {
-		t.Fatalf("revoke access key failed (%d): %s", revRec.Code, revRec.Body.String())
-	}
-	var revResp struct {
-		PasswordLoginReEnabled bool `json:"password_login_re_enabled"`
-	}
-	_ = json.Unmarshal(revRec.Body.Bytes(), &revResp)
-	if !revResp.PasswordLoginReEnabled {
-		t.Fatalf("expected password_login_re_enabled=true after revoking last access key")
+	// 6. Removed Access Key endpoints must return 404
+	if removedRec := authedReq(http.MethodPost, "/api/v1/auth/access-key/generate", nil, token); removedRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed access-key endpoint, got %d", removedRec.Code)
 	}
 
 	// 8. Disabling public_sub_enabled must hide /sub/{token} behind 404

@@ -31,8 +31,6 @@ const (
 	SettingBackupRemoteJSON      = "backup_remote_json"
 	SettingBackupLastAt          = "backup_last_at"
 	SettingBackupLastError       = "backup_last_error"
-	SettingAccessKeyHash         = "admin_access_key_hash"
-	SettingAccessKeyHint         = "admin_access_key_hint"
 	SettingPasskeysJSON          = "admin_passkeys_json"
 	SettingPasswordLoginDisabled = "password_login_disabled"
 	SettingPublicSubEnabled      = "public_sub_enabled"

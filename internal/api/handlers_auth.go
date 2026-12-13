@@ -30,7 +30,6 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
-	akHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
 	passkeyCount := len(s.loadStoredPasskeys(ctx))
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -40,8 +39,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"totp_enabled":            totpVal == "true",
 		"base_path":               s.BasePath(),
 		"panel_version":           s.panelVersion,
-		"password_login_disabled": pwDisabled == "true",
-		"has_access_key":          strings.TrimSpace(akHash) != "",
+		"password_login_disabled": pwDisabled == "true" && passkeyCount > 0,
 		"passkey_count":           passkeyCount,
 	})
 }
@@ -158,8 +156,8 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
-	if pwDisabled == "true" {
-		writeError(w, http.StatusForbidden, "已禁用普通账号密码登录，请使用通行证密钥或系统通行密钥 (Passkey) 登录")
+	if pwDisabled == "true" && len(s.loadStoredPasskeys(ctx)) > 0 {
+		writeError(w, http.StatusForbidden, "已禁用普通账号密码登录，请使用系统通行密钥 (Passkey) 登录")
 		return
 	}
 

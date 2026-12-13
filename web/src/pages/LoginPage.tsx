@@ -3,36 +3,27 @@ import {
   AlertCircle,
   Fingerprint,
   KeyRound,
-  Lock,
   Moon,
   ShieldAlert,
   Sun,
 } from "lucide-react";
 import { api, ApiError, setAuthToken } from "@/lib/api";
 import { getBasePath } from "@/lib/basePath";
-import { cn } from "@/lib/cn";
 import { getBrowserPasskeyAssertion, getWebAuthnAvailability } from "@/lib/passkey";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/contexts/ThemeContext";
 import { Button, Field, Input } from "@/components/ui/primitives";
-
-type LoginMode = "access_key" | "password";
 
 export function LoginPage() {
   const { status, refresh } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
   const passwordDisabled = Boolean(status?.password_login_disabled);
-  const hasAccessKey = Boolean(status?.has_access_key);
   const passkeyCount = status?.passkey_count ?? 0;
 
   const webAuthn = useMemo(() => getWebAuthnAvailability(), []);
   const canUsePasskey = passkeyCount > 0 && webAuthn.supported;
 
-  const [mode, setMode] = useState<LoginMode>(() =>
-    passwordDisabled || (hasAccessKey && !canUsePasskey) ? "access_key" : "password",
-  );
-  const [accessKey, setAccessKey] = useState("");
   const [username, setUsername] = useState(status?.username || "admin");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
@@ -79,28 +70,6 @@ export function LoginPage() {
     }
   };
 
-  const handleAccessKeySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setRateLimited(null);
-    if (!accessKey.trim()) {
-      setError("请输入专属通行证密钥。");
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const res = await api.loginWithAccessKey(accessKey.trim());
-      if (res.token) {
-        setAuthToken(res.token);
-      }
-      await refresh();
-    } catch (err) {
-      handleAuthError(err);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -139,8 +108,6 @@ export function LoginPage() {
       setSubmitting(false);
     }
   };
-
-  const showModeTabs = !passwordDisabled && hasAccessKey;
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink">
@@ -219,88 +186,18 @@ export function LoginPage() {
                 <Fingerprint className="h-4 w-4" />
                 使用系统通行密钥 (Passkey) 登录
               </Button>
-              {(hasAccessKey || !passwordDisabled) && (
+              {!passwordDisabled && (
                 <div className="relative flex items-center py-0.5">
                   <div className="flex-grow border-t border-hairline" />
-                  <span className="mx-3 shrink-0 text-[11px] text-ink-muted">或使用其他方式</span>
+                  <span className="mx-3 shrink-0 text-[11px] text-ink-muted">或使用账号密码</span>
                   <div className="flex-grow border-t border-hairline" />
                 </div>
               )}
             </div>
           )}
 
-          {/* Mode Toggle Tabs when both Access Key and Password are enabled */}
-          {showModeTabs && (
-            <div className="grid grid-cols-2 gap-1 rounded-md border border-hairline bg-recessed p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("access_key");
-                  setError(null);
-                }}
-                className={cn(
-                  "flex items-center justify-center gap-1.5 rounded px-2.5 py-1.5 font-medium transition-colors",
-                  mode === "access_key"
-                    ? "bg-surface text-accent shadow-sm"
-                    : "text-ink-secondary hover:text-ink",
-                )}
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                通行证密钥
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("password");
-                  setError(null);
-                }}
-                className={cn(
-                  "flex items-center justify-center gap-1.5 rounded px-2.5 py-1.5 font-medium transition-colors",
-                  mode === "password"
-                    ? "bg-surface text-accent shadow-sm"
-                    : "text-ink-secondary hover:text-ink",
-                )}
-              >
-                <Lock className="h-3.5 w-3.5" />
-                账号密码
-              </button>
-            </div>
-          )}
-
-          {/* Access Key Login Form */}
-          {(mode === "access_key" || (passwordDisabled && hasAccessKey)) && hasAccessKey && (
-            <form onSubmit={handleAccessKeySubmit} className="space-y-4">
-              <Field
-                label="专属通行证密钥"
-                htmlFor="login-access-key"
-                hint="输入面板生成的 sbox_ak_... 密钥一键登录"
-              >
-                <Input
-                  id="login-access-key"
-                  type="password"
-                  value={accessKey}
-                  onChange={(e) => setAccessKey(e.target.value)}
-                  placeholder="sbox_ak_..."
-                  autoComplete="current-password"
-                  className="font-mono text-xs"
-                  required
-                />
-              </Field>
-              <Button
-                type="submit"
-                variant={canUsePasskey ? "secondary" : "primary"}
-                className="w-full"
-                loading={submitting}
-                disabled={passkeyBusy}
-              >
-                <KeyRound className="h-4 w-4" />
-                验证通行证并登录
-              </Button>
-            </form>
-          )}
-
           {/* Standard Username / Password (+ TOTP) Login Form */}
-          {!passwordDisabled && (mode === "password" || !hasAccessKey) && (
+          {!passwordDisabled && (
             <form onSubmit={handlePasswordSubmit} className="space-y-4">
               <Field label="管理员用户名" htmlFor="login-username">
                 <Input
@@ -371,8 +268,7 @@ export function LoginPage() {
             </form>
           )}
 
-          {/* Helpful hint if password login is disabled AND user is on IP with only WebAuthn passkeys */}
-          {passwordDisabled && !hasAccessKey && !canUsePasskey && (
+          {passwordDisabled && !canUsePasskey && (
             <div className="rounded-md border border-warn/45 bg-warn/10 p-3 text-xs leading-relaxed text-ink-secondary">
               <div className="font-medium text-warn">已关闭普通密码登录</div>
               <p className="mt-1">
@@ -383,7 +279,7 @@ export function LoginPage() {
         </div>
 
         <p className="mt-4 text-center text-xs text-ink-muted">
-          遗失凭据或通行证时请在宿主机执行{" "}
+          遗失凭据或通行密钥时请在宿主机执行{" "}
           <code className="rounded border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">
             sbox-panel reset-auth
           </code>

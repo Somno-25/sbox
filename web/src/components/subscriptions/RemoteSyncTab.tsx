@@ -1414,7 +1414,7 @@ export function RemoteSyncTab() {
             {/* 7 Rule Preset Switches + Final Policy + Custom Rules/Template */}
             {showRulesPanel && (
               <div className="space-y-3.5 border-t border-hairline pt-3.5">
-                <div className="text-xs font-medium text-ink">分流规则开关</div>
+                <div className="text-xs font-medium text-ink">客户端订阅分流规则开关</div>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {RULE_TOGGLE_ITEMS.map((item) => (
                     <label

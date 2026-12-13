@@ -70,11 +70,22 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
 
     let reconnectTimer: number | null = null;
     let source: EventSource | null = null;
+    let retryDelay = 2500;
+
+    const closeSource = () => {
+      source?.close();
+      source = null;
+    };
 
     const connect = () => {
       if (!active) return;
-      source = new EventSource(buildSSEUrl("/logs/stream", nodeId));
-      source.onopen = () => setConnected(true);
+      closeSource();
+      const es = new EventSource(buildSSEUrl("/logs/stream", nodeId));
+      source = es;
+      es.onopen = () => {
+        retryDelay = 2500;
+        setConnected(true);
+      };
 
       const handleLog = (ev: MessageEvent) => {
         if (pausedRef.current) return;
@@ -86,24 +97,35 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
         }
       };
 
-      source.addEventListener("log", handleLog);
-      source.onmessage = handleLog;
+      es.addEventListener("log", handleLog);
+      es.onmessage = handleLog;
 
-      source.onerror = () => {
+      es.onerror = () => {
         setConnected(false);
-        source?.close();
+        es.close();
+        if (source === es) {
+          source = null;
+        }
         if (active) {
-          reconnectTimer = window.setTimeout(connect, 2500);
+          const delay = retryDelay;
+          retryDelay = Math.min(30000, retryDelay * 2);
+          reconnectTimer = window.setTimeout(connect, delay);
         }
       };
     };
 
+    const handleBeforeUnload = () => {
+      active = false;
+      closeSource();
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
     connect();
 
     return () => {
       active = false;
+      window.removeEventListener("beforeunload", handleBeforeUnload);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      source?.close();
+      closeSource();
     };
   }, [nodeId, offline]);
 

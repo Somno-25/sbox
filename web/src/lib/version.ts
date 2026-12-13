@@ -51,3 +51,57 @@ export function writeCachedUpdateCheck(data: PanelUpdateCheckResult | null): voi
     // Ignore storage errors in restricted contexts
   }
 }
+
+const CORE_LATEST_CACHE_KEY = "sbox_panel_core_latest_v1";
+const CORE_LATEST_TTL_MS = 15 * 60 * 1000;
+
+export function readCachedCoreLatest(): string | null {
+  try {
+    const raw = sessionStorage.getItem(CORE_LATEST_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { checkedAt?: number; tag?: string };
+    if (!parsed || typeof parsed.checkedAt !== "number" || !parsed.tag) return null;
+    if (Date.now() - parsed.checkedAt > CORE_LATEST_TTL_MS) return null;
+    return parsed.tag;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedCoreLatest(tag: string | null): void {
+  try {
+    if (!tag) {
+      sessionStorage.removeItem(CORE_LATEST_CACHE_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      CORE_LATEST_CACHE_KEY,
+      JSON.stringify({ checkedAt: Date.now(), tag }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Compares two semver-like strings (e.g. "1.14.5" vs "v1.14.6").
+ * Returns >0 if a > b, <0 if a < b, 0 if equal or non-numeric.
+ */
+export function compareVersions(a?: string | null, b?: string | null): number {
+  const parse = (raw?: string | null) =>
+    normalizeVersion(raw)
+      .split("-")[0]
+      .split(".")
+      .map((part) => Number.parseInt(part, 10))
+      .filter((n) => Number.isFinite(n));
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.length === 0 || pb.length === 0) return 0;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va !== vb) return va - vb;
+  }
+  return 0;
+}

@@ -4,19 +4,32 @@ import {
   ArrowUpCircle,
   ArrowUpRight,
   CheckCircle2,
+  Circle,
+  Cpu,
   Download,
   Edit3,
   KeyRound,
   Plus,
   Radar,
   RefreshCw,
+  Rocket,
+  ShieldCheck,
+  Terminal,
   Trash2,
   XCircle,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatBytes, formatDateTime, formatSpeed } from "@/lib/format";
-import { formatVersionTag, normalizeVersion } from "@/lib/version";
+import {
+  compareVersions,
+  formatVersionTag,
+  normalizeVersion,
+  readCachedCoreLatest,
+  readCachedUpdateCheck,
+  writeCachedCoreLatest,
+  writeCachedUpdateCheck,
+} from "@/lib/version";
 import { useAuth } from "@/contexts/AuthContext";
 import { useNode } from "@/contexts/NodeContext";
 import { useToast } from "@/components/ui/Toast";
@@ -33,10 +46,12 @@ import {
 } from "@/components/ui/primitives";
 import { TrafficHistoryPanel } from "@/components/TrafficHistoryPanel";
 import { AddNodeModal, type OnboardingCreds } from "@/components/AddNodeModal";
+import { PanelUpgradeModal } from "@/components/PanelUpgradeModal";
 import type { AppRoute } from "@/components/AppShell";
 import type {
   NodeUpgradeBatchItem,
   NodeView,
+  PanelUpdateCheckResult,
   ReleaseInfo,
 } from "@/types/api";
 
@@ -51,11 +66,57 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
 
   const [refreshing, setRefreshing] = useState(false);
   const [upgradingAgentId, setUpgradingAgentId] = useState<number | null>(null);
+  const [panelUpgradeOpen, setPanelUpgradeOpen] = useState(false);
+  const [panelUpdate, setPanelUpdate] = useState<PanelUpdateCheckResult | null>(() =>
+    readCachedUpdateCheck(),
+  );
+  const [latestCoreTag, setLatestCoreTag] = useState<string | null>(() =>
+    readCachedCoreLatest(),
+  );
 
   const masterVersion = useMemo(() => {
     const localNode = nodes.find((n) => n.is_local);
     return normalizeVersion(status?.panel_version || localNode?.agent_version);
   }, [status?.panel_version, nodes]);
+
+  useEffect(() => {
+    if (panelUpdate) return;
+    let cancelled = false;
+    api
+      .checkPanelUpdate()
+      .then((res) => {
+        if (!cancelled) {
+          setPanelUpdate(res);
+          writeCachedUpdateCheck(res);
+        }
+      })
+      .catch(() => {
+        // Silent background check
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [panelUpdate]);
+
+  useEffect(() => {
+    if (latestCoreTag) return;
+    let cancelled = false;
+    api
+      .listReleases(false, 1)
+      .then((res) => {
+        const tag = res.releases?.[0]?.tag_name?.trim();
+        if (!cancelled && tag) {
+          setLatestCoreTag(tag);
+          writeCachedCoreLatest(tag);
+        }
+      })
+      .catch(() => {
+        // Silent background check
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [latestCoreTag]);
 
   // Shared Add Node + Onboarding modal state
   const [addOpen, setAddOpen] = useState(false);
@@ -260,6 +321,43 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     [nodes],
   );
 
+  const clusterCoreVersions = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of nodes) {
+      if (n.core_version) set.add(normalizeVersion(n.core_version));
+    }
+    return Array.from(set);
+  }, [nodes]);
+
+  const hasCoreUpdate = useMemo(() => {
+    if (!latestCoreTag || clusterCoreVersions.length === 0) return false;
+    return clusterCoreVersions.some((v) => compareVersions(latestCoreTag, v) > 0);
+  }, [latestCoreTag, clusterCoreVersions]);
+
+  const outdatedAgentCount = useMemo(() => {
+    if (!masterVersion) return 0;
+    return nodes.filter(
+      (n) => !n.is_local && n.online && normalizeVersion(n.agent_version) !== masterVersion,
+    ).length;
+  }, [nodes, masterVersion]);
+
+  const totalInbounds = useMemo(
+    () => nodes.reduce((acc, n) => acc + (n.inbound_count || 0), 0),
+    [nodes],
+  );
+
+  const hasAnyInstalledCore = useMemo(
+    () => nodes.some((n) => Boolean(n.core_version)),
+    [nodes],
+  );
+
+  const primaryNodeId = useMemo(() => {
+    const onlineLocal = nodes.find((n) => n.is_local);
+    return onlineLocal?.id ?? nodes[0]?.id ?? 1;
+  }, [nodes]);
+
+  const showQuickStart = !loading && nodes.length > 0 && (!hasAnyInstalledCore || totalInbounds === 0);
+
   const handleUpgradeAgent = async (node: NodeView) => {
     setUpgradingAgentId(node.id);
     try {
@@ -317,6 +415,80 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
 
   return (
     <div className="space-y-5">
+      {/* Quick-Start Checklist (automatically hidden once core is installed & first inbound exists) */}
+      {showQuickStart && (
+        <div className="rounded-lg border border-accent/35 bg-accent-muted/35 px-4 py-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+              <Rocket className="h-4 w-4 text-accent" />
+              <span>快速开始 · 3 步完成首次部署</span>
+            </div>
+            <span className="text-[11px] text-ink-muted">完成后此引导自动隐藏</span>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-3">
+            <div className="flex items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                {hasAnyInstalledCore ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-ok" />
+                ) : (
+                  <Circle className="h-4 w-4 shrink-0 text-accent" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-ink">1. 安装 sing-box 核心</div>
+                  <div className="truncate text-[11px] text-ink-muted">
+                    {hasAnyInstalledCore ? "核心已就绪" : "一键下载最新稳定版内核"}
+                  </div>
+                </div>
+              </div>
+              {!hasAnyInstalledCore && (
+                <Button variant="primary" size="xs" onClick={openBatchModal}>
+                  安装核心
+                </Button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                {totalInbounds > 0 ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-ok" />
+                ) : (
+                  <Circle className="h-4 w-4 shrink-0 text-accent" />
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-ink">2. 创建首个代理入站</div>
+                  <div className="truncate text-[11px] text-ink-muted">
+                    {totalInbounds > 0 ? `已创建 ${totalInbounds} 条入站` : "推荐 VLESS Reality 或 Hysteria2"}
+                  </div>
+                </div>
+              </div>
+              {totalInbounds === 0 && (
+                <Button
+                  variant={hasAnyInstalledCore ? "primary" : "secondary"}
+                  size="xs"
+                  onClick={() => openNodeWorkspace(primaryNodeId)}
+                >
+                  去创建
+                </Button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <Circle className="h-4 w-4 shrink-0 text-ink-muted" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-ink">3. 获取订阅 / 推送 Sub-Store</div>
+                  <div className="truncate text-[11px] text-ink-muted">复制直连订阅或推送完整规则</div>
+                </div>
+              </div>
+              <Button variant="outline" size="xs" onClick={() => onNavigate("/subscriptions")}>
+                前往分发
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Cluster Summary Strip (2x2 on mobile, 4 cols on desktop) */}
       <div className="grid grid-cols-2 divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-3">
@@ -347,6 +519,78 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         </div>
       </div>
 
+      {/* Unified Cluster Version & One-Click Upgrade Strip */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-hairline bg-surface px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-accent" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-ink">
+                <span>面板与 Agent</span>
+                <span className="font-mono text-ink-secondary">
+                  {formatVersionTag(masterVersion) || "dev"}
+                </span>
+                {panelUpdate?.has_update && panelUpdate.latest_version ? (
+                  <Badge tone="accent">↑ {formatVersionTag(panelUpdate.latest_version)} 可升级</Badge>
+                ) : outdatedAgentCount > 0 ? (
+                  <Badge tone="warn">{outdatedAgentCount} 个 Agent 版本落后</Badge>
+                ) : (
+                  <Badge tone="ok">版本同步</Badge>
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                原地无感升级主面板与在线 Agent，无需登录 SSH
+              </div>
+            </div>
+          </div>
+          <Button
+            variant={panelUpdate?.has_update ? "primary" : "outline"}
+            size="xs"
+            onClick={() => setPanelUpgradeOpen(true)}
+          >
+            <ArrowUpCircle className="h-3.5 w-3.5" />
+            {panelUpdate?.has_update ? "立即升级面板" : "检查面板更新"}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-hairline bg-surface px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Cpu className="h-4 w-4 shrink-0 text-accent" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-ink">
+                <span>sing-box 核心</span>
+                <span className="font-mono text-ink-secondary">
+                  {clusterCoreVersions.length === 0
+                    ? "未安装"
+                    : clusterCoreVersions.length === 1
+                      ? `v${clusterCoreVersions[0]}`
+                      : `${clusterCoreVersions.length} 个版本`}
+                </span>
+                {anyMissingCore ? (
+                  <Badge tone="warn">有节点缺少核心</Badge>
+                ) : hasCoreUpdate && latestCoreTag ? (
+                  <Badge tone="accent">↑ {formatVersionTag(latestCoreTag)} 可升级</Badge>
+                ) : clusterCoreVersions.length > 0 ? (
+                  <Badge tone="ok">已是最新</Badge>
+                ) : null}
+              </div>
+              <div className="mt-0.5 text-[11px] text-ink-muted">
+                新接入的远端 VPS 将自动后台安装同版本内核
+              </div>
+            </div>
+          </div>
+          <Button
+            variant={anyMissingCore || hasCoreUpdate ? "secondary" : "outline"}
+            size="xs"
+            disabled={summary.online === 0}
+            onClick={openBatchModal}
+          >
+            <Download className="h-3.5 w-3.5" />
+            {anyMissingCore ? "安装 / 升级核心" : "全集群升级核心"}
+          </Button>
+        </div>
+      </div>
+
       {/* Central Fleet & Core Lifecycle Panel */}
       <Panel
         title="VPS 集群节点"
@@ -361,15 +605,6 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
             >
               <RefreshCw className="h-3.5 w-3.5" />
               刷新
-            </Button>
-            <Button
-              variant={anyMissingCore ? "primary" : "secondary"}
-              size="sm"
-              disabled={summary.online === 0}
-              onClick={openBatchModal}
-            >
-              <Download className="h-3.5 w-3.5" />
-              {anyMissingCore ? "安装 / 升级核心" : "全集群升级核心"}
             </Button>
             <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
@@ -429,12 +664,16 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
                     </td>
 
                     <td className="px-3 py-3 font-mono">
-                      <Badge tone={node.core_running ? "ok" : "neutral"}>
+                      <Badge tone={node.core_running ? "ok" : !node.online && !node.last_seen_at ? "neutral" : node.core_version ? "neutral" : "warn"}>
                         {node.core_running
                           ? `sing-box ${node.core_version || "运行中"}`
                           : node.core_version
                             ? `已停止 (${node.core_version})`
-                            : "未安装核心"}
+                            : !node.online && !node.last_seen_at
+                              ? "等待接入"
+                              : node.online && !node.is_local
+                                ? "自动安装中 / 未安装"
+                                : "未安装核心"}
                       </Badge>
                       <div className="mt-1 text-[11px] text-ink-muted">
                         {node.os || "-"} / {node.arch || "-"}
@@ -508,13 +747,26 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
                               )}
 
                             <Button
-                              variant="outline"
+                              variant={!node.online && !node.last_seen_at ? "secondary" : "outline"}
                               size="xs"
                               onClick={() => setResetConfirmNode(node)}
-                              title="重置接入密钥并重新生成安装命令（旧连接会断开）"
+                              title={
+                                !node.online && !node.last_seen_at
+                                  ? "生成 Agent 一键接入命令并在目标 VPS 执行"
+                                  : "重置接入密钥并重新生成安装命令（旧连接会断开）"
+                              }
                             >
-                              <KeyRound className="h-3 w-3 text-warn" />
-                              重置密钥
+                              {!node.online && !node.last_seen_at ? (
+                                <>
+                                  <Terminal className="h-3 w-3 text-accent" />
+                                  获取接入命令
+                                </>
+                              ) : (
+                                <>
+                                  <KeyRound className="h-3 w-3 text-warn" />
+                                  重置密钥
+                                </>
+                              )}
                             </Button>
 
                             {confirmDeleteNodeId === node.id ? (
@@ -673,11 +925,15 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         </form>
       </Modal>
 
-      {/* Reset Node Token Confirm Modal */}
+      {/* Reset Node Token / Get Onboarding Command Modal */}
       <Modal
         open={resetConfirmNode !== null}
         onClose={() => !resettingToken && setResetConfirmNode(null)}
-        title="重置远程节点接入密钥"
+        title={
+          resetConfirmNode && !resetConfirmNode.online && !resetConfirmNode.last_seen_at
+            ? "获取 Agent 接入命令"
+            : "重置远程节点接入密钥"
+        }
         description={`节点：${resetConfirmNode?.name ?? ""}`}
         size="md"
         footer={
@@ -691,20 +947,38 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
               取消
             </Button>
             <Button
-              variant="danger"
+              variant={
+                resetConfirmNode && !resetConfirmNode.online && !resetConfirmNode.last_seen_at
+                  ? "primary"
+                  : "danger"
+              }
               size="sm"
               loading={resettingToken}
               onClick={() => void handleConfirmResetToken()}
             >
-              确认重置并生成新命令
+              {resetConfirmNode && !resetConfirmNode.online && !resetConfirmNode.last_seen_at
+                ? "生成接入命令"
+                : "确认重置并生成新命令"}
             </Button>
           </>
         }
       >
         <p className="text-xs leading-relaxed text-ink-secondary">
-          重置密钥后，旧密钥将立即失效并断开当前 Agent 连接（节点本地运行的 sing-box 不受影响）。您需要在目标 VPS 上重新执行新生成的安装命令。
+          {resetConfirmNode && !resetConfirmNode.online && !resetConfirmNode.last_seen_at
+            ? "该节点尚未接入过主控，点击下方按钮将为您重新生成一条 Agent 一键安装命令；在目标 VPS 执行后即可自动回连并安装 sing-box 核心。"
+            : "重置密钥后，旧密钥将立即失效并断开当前 Agent 连接（节点本地运行的 sing-box 不受影响）。您需要在目标 VPS 上重新执行新生成的安装命令。"}
         </p>
       </Modal>
+
+      <PanelUpgradeModal
+        open={panelUpgradeOpen}
+        onClose={() => setPanelUpgradeOpen(false)}
+        initialCheck={panelUpdate}
+        onCheckResult={(res) => {
+          setPanelUpdate(res);
+          writeCachedUpdateCheck(res);
+        }}
+      />
 
       {/* Force Delete Node Modal (HTTP 409) */}
       <Modal

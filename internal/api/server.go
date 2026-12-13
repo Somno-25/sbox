@@ -188,6 +188,7 @@ func (s *Server) buildAPIRouter() chi.Router {
 			r.Post("/nodes/{id}/reset-token", s.handleResetNodeToken)
 			r.Delete("/nodes/{id}", s.handleDeleteNode)
 			r.Post("/nodes/upgrade-all", s.handleUpgradeAllNodes)
+			r.Post("/nodes/{id}/clone-inbounds", s.handleCloneNodeInbounds)
 			r.Post("/nodes/{id}/upgrade-agent", s.handleUpgradeAgentNode)
 			r.Post("/nodes/upgrade-panel-all", s.handleUpgradePanelAll)
 

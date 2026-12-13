@@ -45,7 +45,9 @@ function WorkspaceShell() {
   const [route, setRoute] = useState<AppRoute>(() => parseRoute());
   const { activeNodeId, activeNode, setActiveNodeId } = useNode();
   const viewMode = getViewMode(route);
-  const live = useDashboardStream(viewMode === "node", activeNodeId);
+  const streamMetrics =
+    route === "/core" || route === "/node/dashboard" || route === "/connections";
+  const live = useDashboardStream(viewMode === "node", activeNodeId, streamMetrics);
 
   // Normalize unknown or alias URLs on initial load without adding a history entry.
   useEffect(() => {
@@ -115,7 +117,7 @@ function WorkspaceShell() {
       {/* Master Mode Pages */}
       {route === "/" && <NodesPage onNavigate={navigate} />}
       {route === "/members" && <MembersPage />}
-      {route === "/subscriptions" && <SubscriptionsPage />}
+      {route === "/subscriptions" && <SubscriptionsPage onNavigate={navigate} />}
       {route === "/settings" && <SettingsPage />}
 
       {/* Node Mode Pages (Pure 4-Tab Workload Workbench) */}

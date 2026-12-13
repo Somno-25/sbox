@@ -16,6 +16,8 @@ export interface ThroughputPoint {
 }
 
 const HISTORY_LENGTH = 60;
+const BASE_RETRY_MS = 2500;
+const MAX_RETRY_MS = 30000;
 
 function createEmptyHistory(): ThroughputPoint[] {
   const now = Date.now();
@@ -40,7 +42,16 @@ export interface DashboardLiveState {
   refresh: () => Promise<void>;
 }
 
-export function useDashboardStream(enabled: boolean, nodeId: number): DashboardLiveState {
+/**
+ * Fetches node summary once when entering a node workbench, and only holds a persistent
+ * SSE `/dashboard/stream` connection when `streamMetrics` is true (Status & Logs / Connections).
+ * This avoids saturating the browser's HTTP/1.1 6-connection-per-origin limit on other tabs.
+ */
+export function useDashboardStream(
+  enabled: boolean,
+  nodeId: number,
+  streamMetrics = false,
+): DashboardLiveState {
   const [loading, setLoading] = useState(true);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,10 +62,13 @@ export function useDashboardStream(enabled: boolean, nodeId: number): DashboardL
   const [cluster, setCluster] = useState<ClusterSummary | null>(null);
   const [history, setHistory] = useState<ThroughputPoint[]>(() => createEmptyHistory());
   const sourceRef = useRef<EventSource | null>(null);
+  const reqSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       const data = await api.getDashboardSummary(nodeId);
+      if (seq !== reqSeqRef.current) return;
       setNode(data.node ?? null);
       setCore(data.core);
       setMetrics(data.metrics);
@@ -62,9 +76,12 @@ export function useDashboardStream(enabled: boolean, nodeId: number): DashboardL
       if (data.cluster) setCluster(data.cluster);
       setError(null);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : "加载状态失败");
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [nodeId]);
 
@@ -74,21 +91,36 @@ export function useDashboardStream(enabled: boolean, nodeId: number): DashboardL
       return;
     }
 
-    // Reset transient state when switching active node
     setLoading(true);
-    setConnected(false);
     setHistory(createEmptyHistory());
     void refresh();
+  }, [enabled, nodeId, refresh]);
+
+  useEffect(() => {
+    if (!enabled || !streamMetrics) {
+      setConnected(false);
+      sourceRef.current?.close();
+      sourceRef.current = null;
+      return;
+    }
 
     let closed = false;
     let reconnectTimer: number | null = null;
+    let retryDelay = BASE_RETRY_MS;
+
+    const closeSource = () => {
+      sourceRef.current?.close();
+      sourceRef.current = null;
+    };
 
     const connect = () => {
       if (closed) return;
+      closeSource();
       const es = new EventSource(buildSSEUrl("/dashboard/stream", nodeId));
       sourceRef.current = es;
 
       es.onopen = () => {
+        retryDelay = BASE_RETRY_MS;
         setConnected(true);
         setError(null);
       };
@@ -121,21 +153,31 @@ export function useDashboardStream(enabled: boolean, nodeId: number): DashboardL
       es.onerror = () => {
         setConnected(false);
         es.close();
+        if (sourceRef.current === es) {
+          sourceRef.current = null;
+        }
         if (!closed) {
-          reconnectTimer = window.setTimeout(connect, 2500);
+          const delay = retryDelay;
+          retryDelay = Math.min(MAX_RETRY_MS, retryDelay * 2);
+          reconnectTimer = window.setTimeout(connect, delay);
         }
       };
     };
 
+    const handleBeforeUnload = () => {
+      closed = true;
+      closeSource();
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
     connect();
 
     return () => {
       closed = true;
+      window.removeEventListener("beforeunload", handleBeforeUnload);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      sourceRef.current?.close();
-      sourceRef.current = null;
+      closeSource();
     };
-  }, [enabled, nodeId, refresh]);
+  }, [enabled, nodeId, streamMetrics]);
 
   return {
     nodeId,

@@ -79,10 +79,17 @@ export function RoutingPage({ onNavigate }: RoutingPageProps) {
         <UpstreamsProxiesTab onOutboundsChanged={notifyOutboundsChanged} />
       )}
       {activeTab === "warp" && (
-        <WarpOutboundsTab onOutboundsChanged={notifyOutboundsChanged} />
+        <WarpOutboundsTab
+          onOutboundsChanged={notifyOutboundsChanged}
+          onSwitchTab={setActiveTab}
+        />
       )}
       {activeTab === "rules" && (
-        <VisualRoutingTab refreshSignal={refreshSignal} onNavigate={onNavigate} />
+        <VisualRoutingTab
+          refreshSignal={refreshSignal}
+          onNavigate={onNavigate}
+          onSwitchTab={setActiveTab}
+        />
       )}
     </div>
   );

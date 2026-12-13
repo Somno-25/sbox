@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowUpRight,
+  CheckCircle2,
   Cloud,
   Code2,
   Edit3,
@@ -62,9 +64,13 @@ function summarizeOutbound(ob: ExtraOutboundItem): string {
 
 interface WarpOutboundsTabProps {
   onOutboundsChanged?: () => void;
+  onSwitchTab?: (tab: "rules" | "upstreams" | "warp") => void;
 }
 
-export function WarpOutboundsTab({ onOutboundsChanged }: WarpOutboundsTabProps) {
+export function WarpOutboundsTab({
+  onOutboundsChanged,
+  onSwitchTab,
+}: WarpOutboundsTabProps) {
   const { activeNodeId, activeNode } = useNode();
   const toast = useToast();
 
@@ -80,6 +86,7 @@ export function WarpOutboundsTab({ onOutboundsChanged }: WarpOutboundsTabProps) 
   const [warpMtu, setWarpMtu] = useState("1280");
   const [warpProxy, setWarpProxy] = useState("");
   const [registeringWarp, setRegisteringWarp] = useState(false);
+  const [justRegisteredWarpTag, setJustRegisteredWarpTag] = useState<string | null>(null);
 
   // Add/Edit extra outbound modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -126,10 +133,12 @@ export function WarpOutboundsTab({ onOutboundsChanged }: WarpOutboundsTabProps) 
         mtu: Number.isFinite(parsedMtu) && parsedMtu >= 1200 ? parsedMtu : 1280,
         proxy_url: warpProxy.trim() || undefined,
       });
+      const createdTag = res.outbound?.tag || warpTag || "warp";
       toast.success(
         "Cloudflare WARP 账户注册成功",
-        `已创建原生 WireGuard Endpoint：${res.outbound?.tag || warpTag}`,
+        `已创建原生 WireGuard Endpoint：${createdTag}`,
       );
+      setJustRegisteredWarpTag(createdTag);
       setWarpName("");
       await loadOutbounds();
       onOutboundsChanged?.();
@@ -291,16 +300,41 @@ export function WarpOutboundsTab({ onOutboundsChanged }: WarpOutboundsTabProps) 
                 零旧版废弃字段，直接用于路由分流
               </div>
               <p className="mt-1.5">
-                注册完成后可在「可视化分流规则」中将 AI 服务（OpenAI / Claude / Gemini）或流媒体预设一键指向{" "}
+                注册完成后可在「VPS 出站分流规则」中将 AI 服务（OpenAI / Claude / Gemini）或流媒体预设一键指向{" "}
                 <code className="rounded bg-surface px-1 py-0.5 font-mono text-ink">warp</code>{" "}
                 出口，彻底解决机房 IP 验证码与送中问题。
               </p>
             </div>
 
+            {justRegisteredWarpTag && onSwitchTab && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-ok/45 bg-ok/10 px-3 py-2.5 text-xs">
+                <div className="flex items-center gap-2 text-ink">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-ok" />
+                  <span>
+                    已就绪 <code className="font-mono font-semibold">{justRegisteredWarpTag}</code> 出站
+                  </span>
+                </div>
+                <Button variant="primary" size="xs" onClick={() => onSwitchTab("rules")}>
+                  去开启 AI / 流媒体分流
+                  <ArrowUpRight className="h-3 w-3" />
+                </Button>
+              </div>
+            )}
+
             {warpEndpoints.length > 0 && (
               <div className="space-y-2">
-                <div className="text-[11px] font-medium text-ink-muted">
-                  当前节点已有 WARP 端点 ({warpEndpoints.length})
+                <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
+                  <span>当前节点已有 WARP 端点 ({warpEndpoints.length})</span>
+                  {onSwitchTab && !justRegisteredWarpTag && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchTab("rules")}
+                      className="inline-flex items-center gap-1 text-accent hover:underline"
+                    >
+                      去配置分流规则
+                      <ArrowUpRight className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
                 {warpEndpoints.map((w) => (
                   <div

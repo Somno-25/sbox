@@ -4,6 +4,7 @@ import type {
   BackupRestoreResponse,
   CertificateItem,
   CertificatesResponse,
+  CloneNodeInboundsResponse,
   ChangePasswordRequest,
   ConnectionsResponse,
   CoreConfigResponse,
@@ -342,6 +343,12 @@ export const api = {
     request<NodeUpgradeBatchResponse>("/nodes/upgrade-all", {
       method: "POST",
       body: payload,
+    }),
+
+  cloneNodeInbounds: (targetNodeId: number, sourceNodeId: number) =>
+    request<CloneNodeInboundsResponse>(`/nodes/${targetNodeId}/clone-inbounds`, {
+      method: "POST",
+      body: { source_node_id: sourceNodeId },
     }),
 
   // Panel Self-Upgrade (Master & Remote Agents)

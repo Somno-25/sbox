@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  CopyPlus,
   Edit3,
   Globe,
   Link2,
@@ -16,6 +17,7 @@ import {
   Trash2,
   Users,
   WifiOff,
+  X,
   XCircle,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
@@ -27,8 +29,10 @@ import { useToast } from "@/components/ui/Toast";
 import {
   Badge,
   Button,
+  Field,
   Modal,
   Panel,
+  Select,
   StatusDot,
   Switch,
 } from "@/components/ui/primitives";
@@ -83,7 +87,7 @@ function describeSecurity(ib: InboundItem, certMap: Map<number, CertificateItem>
 }
 
 export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route: AppRoute, search?: string) => void }) {
-  const { activeNodeId, activeNode, refreshNodes } = useNode();
+  const { nodes, activeNodeId, activeNode, refreshNodes } = useNode();
   const toast = useToast();
   const [inbounds, setInbounds] = useState<InboundItem[]>([]);
   const [certificates, setCertificates] = useState<CertificateItem[]>([]);
@@ -94,6 +98,17 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<InboundItem | null>(null);
+  const [justCreated, setJustCreated] = useState<InboundItem | null>(null);
+
+  // Clone from another VPS modal
+  const [cloneOpen, setCloneOpen] = useState(false);
+  const [cloneSourceId, setCloneSourceId] = useState<number>(0);
+  const [cloning, setCloning] = useState(false);
+
+  const cloneCandidates = useMemo(
+    () => nodes.filter((n) => n.id !== activeNodeId && (n.inbound_count || 0) > 0),
+    [nodes, activeNodeId],
+  );
 
   // Quick-copy node links modal
   const [linksTarget, setLinksTarget] = useState<InboundItem | null>(null);
@@ -118,6 +133,7 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
     setPortResults({});
     setCheckingPorts({});
     setExpandedHintId(null);
+    setJustCreated(null);
   }, [activeNodeId]);
 
   useEffect(() => {
@@ -293,9 +309,45 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
   };
 
   const handleInboundSaved = async (saved?: InboundItem) => {
+    const wasCreate = editing === null;
     await Promise.all([loadAll(), refreshNodes()]);
+    if (saved && wasCreate) {
+      setJustCreated(saved);
+    }
     if (saved && saved.enabled && !nodeOffline) {
       scheduleAutoPortCheck(saved.id);
+    }
+  };
+
+  const openCloneModal = () => {
+    if (cloneCandidates.length === 0) return;
+    setCloneSourceId(cloneCandidates[0].id);
+    setCloneOpen(true);
+  };
+
+  const handleConfirmClone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cloneSourceId) return;
+    setCloning(true);
+    try {
+      const res = await api.cloneNodeInbounds(activeNodeId, cloneSourceId);
+      const srcName = cloneCandidates.find((n) => n.id === cloneSourceId)?.name || "源节点";
+      setCloneOpen(false);
+      await Promise.all([loadAll(), refreshNodes()]);
+      const details: string[] = [
+        `已从 ${srcName} 克隆 ${res.cloned_count} 条入站并自动分配新端口与独立密钥`,
+      ];
+      if (res.certificate_created) {
+        details.push("已自动签发 10 年自签证书");
+      }
+      if (res.apply_warning) {
+        details.push(`等待内核生效：${res.apply_warning}`);
+      }
+      toast.success("一键克隆协议组合完成", details.join(" · "));
+    } catch (err) {
+      toast.error("克隆入站失败", err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setCloning(false);
     }
   };
 
@@ -372,13 +424,56 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
         </div>
       </div>
 
+      {/* Post-create quick copy banner */}
+      {justCreated && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-ok/40 bg-ok/10 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-ink">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-ok" />
+            <span>
+              入站 <strong className="font-mono">{justCreated.name}</strong>（端口{" "}
+              <code className="font-mono">{justCreated.listen_port}</code>）已保存
+              {nodeOffline ? "，节点上线后自动生效" : "并已编译下发"}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="primary"
+              size="xs"
+              onClick={() => void openLinksModal(justCreated)}
+            >
+              <Link2 className="h-3 w-3" />
+              立即复制节点链接
+            </Button>
+            <button
+              type="button"
+              onClick={() => setJustCreated(null)}
+              className="rounded p-1 text-ink-muted hover:bg-surface-hover hover:text-ink"
+              aria-label="关闭提示"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <Panel
         title="入站节点列表"
         description="支持 VLESS Reality、Hysteria2、Snell v5、AnyTLS、SS-2022 等协议，创建后自动热重载生效"
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {cloneCandidates.length > 0 && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={openCloneModal}
+                title="一键复制其他 VPS 节点已启用的协议组合到当前节点，自动重新生成端口、密钥与自签证书"
+              >
+                <CopyPlus className="h-3.5 w-3.5" />
+                从其他节点克隆
+              </Button>
+            )}
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               loading={checkingAllPorts}
               disabled={loading || summary.active === 0 || nodeOffline || checkingAllPorts}
@@ -439,18 +534,25 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
                     <p className="mt-1 text-[11px] text-ink-muted">
                       新建入站时将自动生成默认密钥与端口，并在保存后即时编译生效。
                     </p>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="mt-3"
-                      onClick={() => {
-                        setEditing(null);
-                        setModalOpen(true);
-                      }}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      创建首个入站节点
-                    </Button>
+                    <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                      {cloneCandidates.length > 0 && (
+                        <Button variant="primary" size="sm" onClick={openCloneModal}>
+                          <CopyPlus className="h-3.5 w-3.5" />
+                          从其他节点一键克隆协议
+                        </Button>
+                      )}
+                      <Button
+                        variant={cloneCandidates.length > 0 ? "secondary" : "primary"}
+                        size="sm"
+                        onClick={() => {
+                          setEditing(null);
+                          setModalOpen(true);
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        创建首个入站节点
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -892,6 +994,68 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* One-Click Clone Inbounds From Existing VPS Modal */}
+      <Modal
+        open={cloneOpen}
+        onClose={() => !cloning && setCloneOpen(false)}
+        title={`一键克隆协议组合至 ${activeNode?.name || "当前节点"}`}
+        description="复制已有 VPS 上全部已启用的入站协议；系统会自动分配新随机端口、重新生成独立的 Reality / Snell / SS-2022 密钥，并按需自动签发自签证书"
+        size="md"
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={cloning}
+              onClick={() => setCloneOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="clone-inbounds-form"
+              variant="primary"
+              size="sm"
+              loading={cloning}
+              disabled={!cloneSourceId}
+            >
+              <CopyPlus className="h-3.5 w-3.5" />
+              开始一键克隆
+            </Button>
+          </>
+        }
+      >
+        <form id="clone-inbounds-form" onSubmit={handleConfirmClone} className="space-y-4">
+          <Field
+            label="选择源 VPS 节点"
+            htmlFor="clone-source-node"
+            hint="将克隆该节点上所有「已启用」的入站协议，不会修改源节点配置"
+          >
+            <Select
+              id="clone-source-node"
+              value={String(cloneSourceId)}
+              onChange={(e) => setCloneSourceId(Number.parseInt(e.target.value, 10))}
+            >
+              {cloneCandidates.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.name}（{n.inbound_count} 条入站{n.is_local ? " · 本机" : ""}）
+                </option>
+              ))}
+            </Select>
+          </Field>
+
+          <div className="rounded-md border border-hairline bg-recessed px-3.5 py-2.5 text-[11px] leading-relaxed text-ink-secondary">
+            <div>克隆过程将自动完成：</div>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              <li>为每条协议分配新的高随机端口，避免与目标机现有端口冲突</li>
+              <li>轮换 Reality 密钥对、Snell PSK、SS-2022 服务端密钥，确保节点间密钥隔离</li>
+              <li>若包含 Hysteria2 / TUIC / AnyTLS / Trojan，自动复用或签发目标机 10 年自签证书</li>
+              <li>克隆完成后自动下发编译配置并触发 Sub-Store / 远端同步</li>
+            </ul>
+          </div>
+        </form>
       </Modal>
     </div>
   );

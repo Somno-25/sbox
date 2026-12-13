@@ -53,10 +53,11 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Username    string `json:"username"`
-		Password    string `json:"password"`
-		InstanceID  string `json:"instance_id"`
-		WebBasePath string `json:"web_base_path"`
+		Username            string `json:"username"`
+		Password            string `json:"password"`
+		InstanceID          string `json:"instance_id"`
+		WebBasePath         string `json:"web_base_path"`
+		CreateDefaultMember *bool  `json:"create_default_member"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -113,6 +114,21 @@ func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {
 
 	if activeBasePath != s.BasePath() {
 		s.SetBasePath(activeBasePath)
+	}
+
+	// Optionally bootstrap a default enabled member so solo users can create inbounds
+	// and copy subscriptions immediately without a separate member-creation step.
+	if req.CreateDefaultMember != nil && *req.CreateDefaultMember {
+		if existingMembers, err := s.store.ListMembers(ctx); err == nil && len(existingMembers) == 0 {
+			defaultMember := &model.Member{
+				Name:    "default",
+				Note:    "初始化自动创建的默认成员",
+				Enabled: true,
+			}
+			if err := populateMemberCredentials(defaultMember, true); err == nil {
+				_ = s.store.CreateMember(ctx, defaultMember)
+			}
+		}
 	}
 
 	token, err := s.tokens.IssueToken(req.Username)

@@ -60,6 +60,7 @@ export function SetupPage() {
         password,
         instance_id: instanceId.trim() || undefined,
         web_base_path: normalizedPath,
+        create_default_member: true,
       });
 
       if (res.token) {

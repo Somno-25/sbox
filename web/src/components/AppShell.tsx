@@ -52,7 +52,7 @@ interface NavItem {
 
 export const MASTER_NAV_ITEMS: NavItem[] = [
   { route: "/", label: "集群总览", icon: Server },
-  { route: "/subscriptions", label: "远端同步", icon: CloudUpload },
+  { route: "/subscriptions", label: "订阅与分发", icon: CloudUpload },
   { route: "/members", label: "成员管理", icon: Users },
   { route: "/settings", label: "面板设置", icon: Settings },
 ];
@@ -71,7 +71,7 @@ export function getViewMode(route: AppRoute): ViewMode {
 export const ROUTE_TITLES: Record<AppRoute, string> = {
   "/": "集群总览",
   "/members": "成员管理",
-  "/subscriptions": "远端同步",
+  "/subscriptions": "订阅与分发",
   "/settings": "面板设置",
   "/inbounds": "入站节点",
   "/routing": "出站与分流",

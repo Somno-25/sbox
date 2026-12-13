@@ -84,6 +84,7 @@ export interface SetupRequest {
   password: string;
   instance_id?: string;
   web_base_path?: string;
+  create_default_member?: boolean;
 }
 
 export interface SetupResponse {
@@ -240,6 +241,14 @@ export interface NodeUpgradeBatchItem {
 
 export interface NodeUpgradeBatchResponse {
   results: NodeUpgradeBatchItem[];
+}
+
+export interface CloneNodeInboundsResponse {
+  cloned_count: number;
+  inbounds: InboundItem[];
+  certificate_created: boolean;
+  apply_warning?: string;
+  skipped?: string[];
 }
 
 export interface DashboardSummary {

@@ -312,7 +312,11 @@ func runServe(args []string) error {
 	localDriver := cluster.NewLocalDriver(1, absDataDir, Version, coreMgr, hub)
 
 	var apiServer *api.Server
-	clusterHub := cluster.NewHub(localDriver, cluster.HubCallbacks{
+	var autoCoreInstallMu sync.Mutex
+	autoCoreInstalling := make(map[int64]bool)
+
+	var clusterHub *cluster.Hub
+	clusterHub = cluster.NewHub(localDriver, cluster.HubCallbacks{
 		AuthenticateToken: func(token string) (int64, bool) {
 			authCtx, authCancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer authCancel()
@@ -337,6 +341,90 @@ func runServe(args []string) error {
 				LastSeenAt:   time.Now().UTC(),
 			})
 			hub.PublishLog("info", "cluster", fmt.Sprintf("agent connected: node_id=%d host=%s (%s/%s)", nodeID, hello.Hostname, hello.OS, hello.Arch))
+
+			// If this new agent does not have sing-box installed yet, auto-install the matching
+			// (or latest stable) sing-box release in the background so the node is ready out of the box.
+			if !hello.CoreStatus.BinaryExists {
+				autoCoreInstallMu.Lock()
+				alreadyRunning := autoCoreInstalling[nodeID]
+				if !alreadyRunning {
+					autoCoreInstalling[nodeID] = true
+				}
+				autoCoreInstallMu.Unlock()
+
+				if !alreadyRunning {
+					go func() {
+						defer func() {
+							autoCoreInstallMu.Lock()
+							delete(autoCoreInstalling, nodeID)
+							autoCoreInstallMu.Unlock()
+						}()
+
+						installCtx, installCancel := context.WithTimeout(ctx, 5*time.Minute)
+						defer installCancel()
+
+						ctrl, ok := clusterHub.Get(nodeID)
+						if !ok || !ctrl.IsOnline() {
+							return
+						}
+
+						proxy := ""
+						if n, err := st.GetNode(installCtx, nodeID); err == nil {
+							proxy = strings.TrimSpace(n.GithubProxy)
+						}
+						if proxy == "" {
+							proxy, _ = st.GetSettingDefault(installCtx, model.SettingGithubProxy, "")
+						}
+
+						// Prefer matching Master's sing-box version; fall back to latest stable GitHub release.
+						targetTag := ""
+						if masterVer := strings.TrimSpace(coreMgr.Status().Version); masterVer != "" {
+							targetTag = "v" + strings.TrimPrefix(masterVer, "v")
+						} else if releases, err := ctrl.ListReleases(installCtx, false, proxy); err == nil && len(releases) > 0 {
+							targetTag = strings.TrimSpace(releases[0].TagName)
+						}
+						if targetTag == "" {
+							hub.PublishLog("warn", "cluster", fmt.Sprintf("auto-install sing-box skipped on node_id=%d: unable to resolve release tag", nodeID))
+							return
+						}
+
+						hub.PublishLog("info", "cluster", fmt.Sprintf("node_id=%d missing sing-box binary; auto-installing %s in background", nodeID, targetTag))
+
+						// Push initial config first so sing-box check succeeds during installation.
+						if apiServer != nil {
+							_ = apiServer.RecompileAndApplyNode(installCtx, nodeID)
+						}
+
+						res, err := ctrl.UpgradeCore(installCtx, coremgr.UpgradeOptions{
+							TagName:  targetTag,
+							ProxyURL: proxy,
+						})
+						if err != nil || !res.Success {
+							msg := ""
+							if err != nil {
+								msg = err.Error()
+							} else {
+								msg = res.Message
+							}
+							hub.PublishLog("warn", "cluster", fmt.Sprintf("auto-install sing-box %s failed on node_id=%d: %s", targetTag, nodeID, msg))
+							return
+						}
+
+						if res.ToVersion != "" {
+							_ = st.UpdateNodeRuntimeInfo(installCtx, nodeID, store.NodeRuntimeUpdate{
+								CoreVersion: res.ToVersion,
+							})
+						}
+						if apiServer != nil {
+							if err := apiServer.RecompileAndApplyNode(installCtx, nodeID); err != nil {
+								log.Printf("warn: post-install config sync to agent node=%d failed: %v", nodeID, err)
+							}
+						}
+						hub.PublishLog("info", "cluster", fmt.Sprintf("auto-installed sing-box %s on node_id=%d", res.ToVersion, nodeID))
+					}()
+					return
+				}
+			}
 
 			// Asynchronously push compiled config + managed cert bundles to the newly connected agent
 			if apiServer != nil {
@@ -487,6 +575,7 @@ func runServe(args []string) error {
 		scheme = "https"
 		ln = tls.NewListener(rawLn, &tls.Config{
 			MinVersion:     tls.VersionTLS12,
+			NextProtos:     []string{"h2", "http/1.1"},
 			GetCertificate: tlsHolder.GetCertificate,
 		})
 	}

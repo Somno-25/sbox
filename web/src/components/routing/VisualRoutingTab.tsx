@@ -86,9 +86,14 @@ function buildMatcherChips(rule: RouteRuleItem): { label: string; tone: "accent"
 interface VisualRoutingTabProps {
   refreshSignal?: number;
   onNavigate?: (route: AppRoute, search?: string) => void;
+  onSwitchTab?: (tab: "rules" | "upstreams" | "warp") => void;
 }
 
-export function VisualRoutingTab({ refreshSignal = 0, onNavigate }: VisualRoutingTabProps) {
+export function VisualRoutingTab({
+  refreshSignal = 0,
+  onNavigate,
+  onSwitchTab,
+}: VisualRoutingTabProps) {
   const { activeNodeId, activeNode } = useNode();
   const toast = useToast();
 
@@ -454,6 +459,8 @@ export function VisualRoutingTab({ refreshSignal = 0, onNavigate }: VisualRoutin
               const isActive = Boolean(existing?.enabled);
               const isBlock = preset.category === "block" || !preset.needs_outbound;
               const applying = applyingPresetKey === preset.key;
+              const hasUnlockOutbound = availableOutbounds.some((tag) => tag !== "direct");
+              const needsWarpSetup = preset.needs_outbound && !hasUnlockOutbound && !isActive;
 
               return (
                 <div
@@ -507,39 +514,57 @@ export function VisualRoutingTab({ refreshSignal = 0, onNavigate }: VisualRoutin
                   </div>
 
                   <div className="flex items-center gap-2 border-t border-hairline pt-2.5">
-                    {preset.needs_outbound ? (
-                      <Select
-                        value={presetTargetMap[preset.key] || "direct"}
-                        onChange={(e) =>
-                          setPresetTargetMap((prev) => ({
-                            ...prev,
-                            [preset.key]: e.target.value,
-                          }))
-                        }
-                        className="h-7 flex-1 font-mono text-[11px]"
-                        aria-label={`${preset.name} 目标出站`}
-                      >
-                        {availableOutbounds.map((tag) => (
-                          <option key={tag} value={tag}>
-                            → {tag}
-                          </option>
-                        ))}
-                      </Select>
+                    {needsWarpSetup ? (
+                      <>
+                        <span className="flex-1 text-[11px] text-ink-muted">
+                          暂无解锁出站（仅 direct）
+                        </span>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => onSwitchTab?.("warp")}
+                        >
+                          先去注册 WARP
+                          <ArrowUpRight className="h-3 w-3" />
+                        </Button>
+                      </>
                     ) : (
-                      <span className="flex-1 font-mono text-[11px] text-danger">
-                        action: reject
-                      </span>
-                    )}
+                      <>
+                        {preset.needs_outbound ? (
+                          <Select
+                            value={presetTargetMap[preset.key] || "direct"}
+                            onChange={(e) =>
+                              setPresetTargetMap((prev) => ({
+                                ...prev,
+                                [preset.key]: e.target.value,
+                              }))
+                            }
+                            className="h-7 flex-1 font-mono text-[11px]"
+                            aria-label={`${preset.name} 目标出站`}
+                          >
+                            {availableOutbounds.map((tag) => (
+                              <option key={tag} value={tag}>
+                                → {tag}
+                              </option>
+                            ))}
+                          </Select>
+                        ) : (
+                          <span className="flex-1 font-mono text-[11px] text-danger">
+                            action: reject
+                          </span>
+                        )}
 
-                    <Button
-                      variant={isActive ? "secondary" : "primary"}
-                      size="xs"
-                      loading={applying}
-                      disabled={applyingPresetKey !== null}
-                      onClick={() => void handleApplyPreset(preset)}
-                    >
-                      {isActive ? "更新" : "一键启用"}
-                    </Button>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          loading={applying}
+                          disabled={applyingPresetKey !== null}
+                          onClick={() => void handleApplyPreset(preset)}
+                        >
+                          {isActive ? "更新" : "一键启用"}
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               );

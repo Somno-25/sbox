@@ -836,7 +836,11 @@ export const api = {
 
   listRemoteBackups: () => request<RemoteBackupListResponse>("/backup/remote/list"),
 
-  restoreRemoteBackup: (payload: { path: string; passphrase?: string }) =>
+  restoreRemoteBackup: (payload: {
+    path: string;
+    passphrase?: string;
+    confirm_secret: string;
+  }) =>
     request<BackupRestoreResponse>("/backup/remote/restore", {
       method: "POST",
       body: payload,

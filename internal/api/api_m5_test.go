@@ -826,7 +826,8 @@ func TestMilestone5LocalAndRemoteEncryptedBackupRestore(t *testing.T) {
 	}
 
 	rRestore := doJSON(t, srv, http.MethodPost, basePath+"/api/v1/backup/remote/restore", map[string]any{
-		"path": pushOut.Entry.Path,
+		"path":           pushOut.Entry.Path,
+		"confirm_secret": "password123",
 	}, token)
 	if rRestore.Code != http.StatusOK {
 		t.Fatalf("remote backup restore failed (%d): %s", rRestore.Code, rRestore.Body.String())

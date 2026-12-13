@@ -874,7 +874,7 @@ func TestV120SnellAllFormats(t *testing.T) {
 	}
 	s0 := obMap["[SG] Snell Plain"]
 	if s0 == nil || s0["type"] != "snell" || s0["server"] != "188.239.22.220" ||
-		int(s0["server_port"].(float64)) != 26500 || int(s0["version"].(float64)) != 5 ||
+		int(s0["server_port"].(float64)) != 26500 || int(s0["version"].(float64)) != 4 ||
 		s0["psk"] != "SnellSecretKey31Chars0123456789" {
 		t.Errorf("unexpected singbox Snell plain outbound: %+v", s0)
 	}

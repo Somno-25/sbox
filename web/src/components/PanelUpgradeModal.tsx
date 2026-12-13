@@ -81,6 +81,10 @@ export function PanelUpgradeModal({
     [remoteNodes],
   );
 
+  const onCheckResultRef = useRef(onCheckResult);
+  onCheckResultRef.current = onCheckResult;
+  const hasCheckedForOpenRef = useRef(false);
+
   const runCheck = useCallback(
     async (silent = false) => {
       setChecking(true);
@@ -89,7 +93,7 @@ export function PanelUpgradeModal({
         const res = await api.checkPanelUpdate();
         setCheckResult(res);
         writeCachedUpdateCheck(res);
-        onCheckResult?.(res);
+        onCheckResultRef.current?.(res);
         if (!silent) {
           if (res.has_update) {
             toast.info(
@@ -110,18 +114,23 @@ export function PanelUpgradeModal({
         setChecking(false);
       }
     },
-    [onCheckResult, toast],
+    [toast],
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      hasCheckedForOpenRef.current = false;
+      return;
+    }
+    if (hasCheckedForOpenRef.current) return;
+    hasCheckedForOpenRef.current = true;
     setMasterResult(null);
     setAgentResults(null);
     setCheckError(null);
-    if (!checkResult) {
+    if (!initialCheck) {
       void runCheck(true);
     }
-  }, [open, checkResult, runCheck]);
+  }, [open, initialCheck, runCheck]);
 
   const startReconnectPoll = useCallback(
     (fromVer: string, toVer: string) => {
@@ -145,8 +154,8 @@ export function PanelUpgradeModal({
             Boolean(liveNorm) &&
             (liveNorm === expectedNorm || (Boolean(fromNorm) && liveNorm !== fromNorm));
 
-          // Wait at least 1.8s so we never treat the pre-exec flush window as reconnected
-          if (versionUpdated || (sawDisconnect && elapsed >= 1800) || elapsed >= 6500) {
+          // Only declare success when the live panel version actually changed or matched expectedNorm.
+          if (versionUpdated) {
             stopPolling();
             writeCachedUpdateCheck(null);
             await Promise.all([refreshAuth(), refreshNodes()]);
@@ -155,6 +164,16 @@ export function PanelUpgradeModal({
             window.setTimeout(() => {
               window.location.reload();
             }, 900);
+            return;
+          }
+          if (sawDisconnect && elapsed >= 3000) {
+            stopPolling();
+            setReconnecting(false);
+            await Promise.all([refreshAuth(), refreshNodes()]);
+            toast.info(
+              "面板已重新连接",
+              `当前运行版本仍为 ${formatVersionTag(auth.panel_version || fromVer)}，请检查升级日志确认是否切换成功`,
+            );
             return;
           }
         } catch {

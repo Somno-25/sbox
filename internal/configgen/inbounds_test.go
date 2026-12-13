@@ -490,19 +490,42 @@ func TestCompileInbound_DirectAndLocalProxies(t *testing.T) {
 		}
 	}
 
-	// Mixed with auth disabled -> no users field
+	// Mixed with auth disabled on loopback -> allowed, no users field
 	noAuth, err := CompileInbound(InboundSpec{
 		Tag:        "mixed-noauth",
 		Protocol:   "mixed",
+		Listen:     "127.0.0.1",
 		ListenPort: 1081,
 		Members:    sampleMembers(),
 		Settings:   json.RawMessage(`{"auth_enabled": false}`),
 	})
 	if err != nil {
-		t.Fatalf("compile mixed noauth: %v", err)
+		t.Fatalf("compile loopback mixed noauth: %v", err)
 	}
 	if _, hasUsers := mustUnmarshalMap(t, noAuth[0])["users"]; hasUsers {
-		t.Errorf("expected users omitted when auth_enabled=false")
+		t.Errorf("expected users omitted when auth_enabled=false on loopback")
+	}
+
+	// S2 invariant: public listen mixed/socks/http MUST fail if auth_enabled=false OR 0 enabled members!
+	if _, err := CompileInbound(InboundSpec{
+		Tag:        "mixed-public-noauth",
+		Protocol:   "mixed",
+		Listen:     "::",
+		ListenPort: 1082,
+		Members:    sampleMembers(),
+		Settings:   json.RawMessage(`{"auth_enabled": false}`),
+	}); err == nil {
+		t.Errorf("expected error compiling public mixed inbound with auth_enabled=false")
+	}
+	if _, err := CompileInbound(InboundSpec{
+		Tag:        "socks-public-nomembers",
+		Protocol:   "socks",
+		Listen:     "0.0.0.0",
+		ListenPort: 1083,
+		Members:    nil,
+		Settings:   json.RawMessage(`{"auth_enabled": true}`),
+	}); err == nil {
+		t.Errorf("expected error compiling public socks inbound with zero enabled members")
 	}
 }
 
@@ -656,6 +679,7 @@ func TestBuild_MultipleStructuredInboundsAndDuplicateTagCheck(t *testing.T) {
 			{
 				Tag:        "stls-in-detour",
 				Protocol:   "mixed",
+				Listen:     "127.0.0.1",
 				ListenPort: 1080,
 			},
 		},

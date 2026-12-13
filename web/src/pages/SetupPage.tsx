@@ -41,8 +41,8 @@ export function SetupPage() {
       setError("请输入管理员用户名。");
       return;
     }
-    if (password.length < 6) {
-      setError("管理员密码至少需要 6 位字符。");
+    if (password.length < 8) {
+      setError("管理员密码至少需要 8 位字符。");
       return;
     }
     if (password !== confirmPassword) {

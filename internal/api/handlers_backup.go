@@ -432,12 +432,15 @@ func (s *Server) handleRemoteBackupList(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// handleRemoteBackupRestore serves POST /api/v1/backup/remote/restore ({ path, passphrase? }).
+// handleRemoteBackupRestore serves POST /api/v1/backup/remote/restore ({ path, passphrase?, confirm_secret }).
+// Enforces both admin re-authentication (current password or Access Key) and SBOXENC1 encryption
+// so a compromised backup repository cannot inject an unencrypted malicious database.
 func (s *Server) handleRemoteBackupRestore(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req struct {
-		Path       string `json:"path"`
-		Passphrase string `json:"passphrase"`
+		Path          string `json:"path"`
+		Passphrase    string `json:"passphrase"`
+		ConfirmSecret string `json:"confirm_secret"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -446,6 +449,23 @@ func (s *Server) handleRemoteBackupRestore(w http.ResponseWriter, r *http.Reques
 	req.Path = strings.TrimSpace(req.Path)
 	if req.Path == "" {
 		writeError(w, http.StatusBadRequest, "backup path is required")
+		return
+	}
+
+	confirmSecret := req.ConfirmSecret
+	if strings.TrimSpace(confirmSecret) == "" {
+		writeError(w, http.StatusUnauthorized, "远端恢复属于高危操作，请输入当前管理员密码或专属通行证密钥进行二次验证")
+		return
+	}
+	pwHash, _ := s.store.GetSettingDefault(ctx, model.SettingAdminPasswordHash, "")
+	akHash, _ := s.store.GetSettingDefault(ctx, model.SettingAccessKeyHash, "")
+	pwOK, _ := auth.VerifyPassword(confirmSecret, pwHash)
+	akOK := false
+	if !pwOK && strings.TrimSpace(akHash) != "" {
+		akOK, _ = auth.VerifyPassword(strings.TrimSpace(confirmSecret), akHash)
+	}
+	if !pwOK && !akOK {
+		writeError(w, http.StatusUnauthorized, "二次验证失败：管理员密码或通行证密钥不正确")
 		return
 	}
 
@@ -464,10 +484,18 @@ func (s *Server) handleRemoteBackupRestore(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadGateway, "failed to fetch remote backup: "+err.Error())
 		return
 	}
+	if !backup.IsEncrypted(data) {
+		writeError(w, http.StatusBadRequest, "安全拦截：远端备份恢复仅接受 AES-256-GCM 加密归档（SBOXENC1），拒绝明文文件")
+		return
+	}
 
 	passphrase := req.Passphrase
 	if passphrase == "" {
 		passphrase = cfg.Passphrase
+	}
+	if passphrase == "" {
+		writeError(w, http.StatusBadRequest, "解密加密归档需要提供主口令")
+		return
 	}
 	oldBasePath := s.BasePath()
 

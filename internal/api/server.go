@@ -1,12 +1,14 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"path"
 	"strconv"
@@ -470,32 +472,31 @@ func (w *statusCaptureWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+func (w *statusCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("underlying ResponseWriter does not implement http.Hijacker")
+	}
+	return hj.Hijack()
+}
+
+func (w *statusCaptureWriter) Flush() {
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
 func (s *Server) handleAgentWSWithRateLimit(w http.ResponseWriter, r *http.Request) {
 	ip := auth.ClientIP(r)
 	if allowed, _ := s.apiLimiter.Allow(ip); !allowed {
 		http.Error(w, "too many unauthorized attempts", http.StatusTooManyRequests)
 		return
 	}
-	// Note: gorilla/websocket requires http.Hijacker on w; only wrap if hijack isn't needed?
-	// Check token pre-check safely without stripping Hijacker from ResponseWriter!
-	if r.Header.Get("Upgrade") == "" {
-		sc := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
-		s.hub.HandleAgentWS(sc, r)
-		if sc.status == http.StatusUnauthorized {
-			s.apiLimiter.RecordFailure(ip)
-		}
-		return
-	}
-	// For WebSocket Upgrade requests, pass raw w (preserving http.Hijacker),
-	// and pre-record failure only if caller supplied no credentials at all.
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" &&
-		strings.TrimSpace(r.Header.Get("X-Agent-Token")) == "" &&
-		strings.TrimSpace(r.URL.Query().Get("token")) == "" {
+	sc := &statusCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+	s.hub.HandleAgentWS(sc, r)
+	if sc.status == http.StatusUnauthorized {
 		s.apiLimiter.RecordFailure(ip)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
 	}
-	s.hub.HandleAgentWS(w, r)
 }
 
 func (s *Server) requireAuth(next http.Handler) http.Handler {

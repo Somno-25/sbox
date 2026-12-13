@@ -5,6 +5,8 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +35,35 @@ type githubRelease struct {
 type githubAsset struct {
 	Name               string `json:"name"`
 	Size               int64  `json:"size"`
+	Digest             string `json:"digest"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+}
+
+func normalizeSHA256Digest(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "sha256:")
+	if len(s) != 64 {
+		return ""
+	}
+	for _, ch := range s {
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return ""
+		}
+	}
+	return s
+}
+
+func computeFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // ListReleases fetches SagerNet/sing-box GitHub releases matching the host OS/architecture.
@@ -98,6 +128,7 @@ func (m *Manager) ListReleases(ctx context.Context, includePrerelease bool, prox
 			PublishedAt: rel.PublishedAt,
 			AssetName:   asset.Name,
 			DownloadURL: asset.BrowserDownloadURL,
+			SHA256:      normalizeSHA256Digest(asset.Digest),
 			Size:        asset.Size,
 		})
 	}
@@ -118,9 +149,12 @@ func (m *Manager) Upgrade(ctx context.Context, opts UpgradeOptions) UpgradeResul
 
 	fromVersion := m.currentInstalledVersion()
 	downloadURL := strings.TrimSpace(opts.DownloadURL)
+	expectedSHA256 := normalizeSHA256Digest(opts.SHA256)
 	assetName := ""
+	fromReleaseAPI := false
 
 	if downloadURL == "" {
+		fromReleaseAPI = true
 		tag := strings.TrimSpace(opts.TagName)
 		if tag == "" {
 			return UpgradeResult{
@@ -141,6 +175,9 @@ func (m *Manager) Upgrade(ctx context.Context, opts UpgradeOptions) UpgradeResul
 			if r.TagName == tag || strings.TrimPrefix(r.TagName, "v") == strings.TrimPrefix(tag, "v") {
 				downloadURL = r.DownloadURL
 				assetName = r.AssetName
+				if expectedSHA256 == "" {
+					expectedSHA256 = normalizeSHA256Digest(r.SHA256)
+				}
 				break
 			}
 		}
@@ -154,6 +191,14 @@ func (m *Manager) Upgrade(ctx context.Context, opts UpgradeOptions) UpgradeResul
 	} else {
 		if u, err := url.Parse(downloadURL); err == nil {
 			assetName = filepath.Base(u.Path)
+		}
+	}
+
+	if fromReleaseAPI && !opts.SkipVerify && expectedSHA256 == "" {
+		return UpgradeResult{
+			Success:     false,
+			FromVersion: fromVersion,
+			Message:     fmt.Sprintf("refusing to install sing-box release %q: missing SHA-256 digest in release metadata", opts.TagName),
 		}
 	}
 
@@ -176,6 +221,26 @@ func (m *Manager) Upgrade(ctx context.Context, opts UpgradeOptions) UpgradeResul
 		}
 	}
 	defer os.Remove(tmpDownload)
+
+	if !opts.SkipVerify && expectedSHA256 != "" {
+		actualSHA256, hashErr := computeFileSHA256(tmpDownload)
+		if hashErr != nil {
+			return UpgradeResult{
+				Success:     false,
+				FromVersion: fromVersion,
+				Message:     fmt.Sprintf("compute downloaded archive sha256: %v", hashErr),
+			}
+		}
+		if actualSHA256 != expectedSHA256 {
+			m.emitLog("error", fmt.Sprintf("sing-box SHA-256 mismatch for %s: expected %s, got %s", assetName, expectedSHA256, actualSHA256))
+			return UpgradeResult{
+				Success:     false,
+				FromVersion: fromVersion,
+				Message:     fmt.Sprintf("SHA-256 integrity verification failed (expected %s, got %s)", expectedSHA256, actualSHA256),
+			}
+		}
+		m.emitLog("info", fmt.Sprintf("verified sing-box SHA-256 (%s): %s", assetName, actualSHA256))
+	}
 
 	stagingPath := m.stagingBinaryPath()
 	_ = os.Remove(stagingPath)

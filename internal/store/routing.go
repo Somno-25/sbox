@@ -262,6 +262,11 @@ func (s *Store) GetUpstreamSub(ctx context.Context, id int64) (*model.UpstreamSu
 // When nodeID > 0, returns global (node_id=0) + node-specific (node_id=nodeID) subscriptions.
 // When nodeID <= 0, returns all subscriptions across all scopes.
 func (s *Store) ListUpstreamSubs(ctx context.Context, nodeID int64) ([]model.UpstreamSub, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, ErrDBClosed
+	}
 	var (
 		rows *sql.Rows
 		err  error

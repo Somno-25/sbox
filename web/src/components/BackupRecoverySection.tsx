@@ -72,6 +72,7 @@ export function BackupRecoverySection() {
   // Remote snapshot restore modal
   const [restoreEntry, setRestoreEntry] = useState<RemoteBackupEntry | null>(null);
   const [remoteRestorePass, setRemoteRestorePass] = useState("");
+  const [remoteRestoreSecret, setRemoteRestoreSecret] = useState("");
   const [restoringRemote, setRestoringRemote] = useState(false);
 
   const loadRemoteConfig = useCallback(async () => {
@@ -229,14 +230,20 @@ export function BackupRecoverySection() {
   const handleConfirmRemoteRestore = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!restoreEntry) return;
+    if (!remoteRestoreSecret.trim()) {
+      toast.error("请输入当前管理员密码或专属通行证密钥完成二次验证");
+      return;
+    }
     setRestoringRemote(true);
     try {
       const res = await api.restoreRemoteBackup({
         path: restoreEntry.path,
         passphrase: remoteRestorePass.trim() || undefined,
+        confirm_secret: remoteRestoreSecret,
       });
       setRestoreEntry(null);
       setRemoteRestorePass("");
+      setRemoteRestoreSecret("");
       handlePostRestore(res);
     } catch (err) {
       toast.error("从远端快照恢复失败", err instanceof ApiError ? err.message : undefined);
@@ -748,6 +755,22 @@ export function BackupRecoverySection() {
               onChange={(e) => setRemoteRestorePass(e.target.value)}
               placeholder="若与当前保存的主口令一致请留空"
               className="font-mono text-xs"
+            />
+          </Field>
+
+          <Field
+            label="二次身份验证（必填）"
+            htmlFor="rb-restore-secret"
+            hint="输入当前管理员密码或专属通行证密钥（sbox_ak_...）以确认高危恢复操作"
+          >
+            <Input
+              id="rb-restore-secret"
+              type="password"
+              value={remoteRestoreSecret}
+              onChange={(e) => setRemoteRestoreSecret(e.target.value)}
+              placeholder="输入管理员密码或通行证密钥"
+              className="font-mono text-xs"
+              required
             />
           </Field>
         </form>

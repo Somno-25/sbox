@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -430,6 +432,9 @@ func TestLifecycle_StartReloadStopUpgradeRollback(t *testing.T) {
 		assetName = "sing-box-1.12.1-" + runtime.GOOS + "-" + normalizeSingBoxArch(runtime.GOARCH) + ".tar.gz"
 	}
 
+	sum := sha256.Sum256(archiveBytes)
+	archiveDigest := "sha256:" + hex.EncodeToString(sum[:])
+
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -443,6 +448,7 @@ func TestLifecycle_StartReloadStopUpgradeRollback(t *testing.T) {
 						{
 							Name:               assetName,
 							Size:               int64(len(archiveBytes)),
+							Digest:             archiveDigest,
 							BrowserDownloadURL: srv.URL + "/download/" + assetName,
 						},
 					},
@@ -571,5 +577,56 @@ func TestUpgrade_HealthProbeTimeoutRollbackAndProxyPrefix(t *testing.T) {
 	st := mgr.Status()
 	if !st.Running || st.Version != "1.12.0" {
 		t.Fatalf("expected v1.12.0 restored after health probe timeout, got %+v", st)
+	}
+}
+
+func TestUpgrade_RejectsTamperedOrMissingDigest(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	mgr := NewManager(Options{DataDir: dataDir})
+	assetName := "sing-box-1.14.0-" + runtime.GOOS + "-" + normalizeSingBoxArch(runtime.GOARCH) + ".tar.gz"
+	if runtime.GOOS == "windows" {
+		assetName = "sing-box-1.14.0-windows-" + normalizeSingBoxArch(runtime.GOARCH) + ".zip"
+	}
+
+	var srv *httptest.Server
+	var currentDigest string
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			_ = json.NewEncoder(w).Encode([]githubRelease{
+				{
+					TagName: "v1.14.0",
+					Assets: []githubAsset{
+						{
+							Name:               assetName,
+							Size:               12,
+							Digest:             currentDigest,
+							BrowserDownloadURL: srv.URL + "/download",
+						},
+					},
+				},
+			})
+		case "/download":
+			_, _ = w.Write([]byte("tampered-bin"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	mgr.releasesAPIURL = srv.URL + "/releases"
+
+	// 1. Missing digest must fail closed.
+	currentDigest = ""
+	resMissing := mgr.Upgrade(ctx, UpgradeOptions{TagName: "v1.14.0"})
+	if resMissing.Success || !strings.Contains(resMissing.Message, "missing SHA-256 digest") {
+		t.Fatalf("expected fail-closed on missing SHA-256 digest, got %+v", resMissing)
+	}
+
+	// 2. Tampered archive bytes (mismatched digest) must fail before extracting/executing.
+	currentDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	resBad := mgr.Upgrade(ctx, UpgradeOptions{TagName: "v1.14.0"})
+	if resBad.Success || !strings.Contains(resBad.Message, "SHA-256 integrity verification failed") {
+		t.Fatalf("expected fail on SHA-256 mismatch, got %+v", resBad)
 	}
 }

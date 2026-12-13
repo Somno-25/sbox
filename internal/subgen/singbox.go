@@ -744,12 +744,14 @@ func buildSingboxShadowTLSPair(rn resolvedNode, allocHelperTag func(string) stri
 
 func buildSingboxSnell(rn resolvedNode) map[string]any {
 	s := rn.snell
+	// Per official sing-box documentation, Snell outbound only accepts version 4 or 6
+	// (Snell v5 uses the v4 client wire protocol).
 	ob := map[string]any{
 		"type":        "snell",
 		"tag":         rn.Name,
 		"server":      rn.Host,
 		"server_port": rn.Port,
-		"version":     5,
+		"version":     4,
 		"psk":         strings.TrimSpace(s.PSK),
 	}
 	if s.ObfsMode == "http" {

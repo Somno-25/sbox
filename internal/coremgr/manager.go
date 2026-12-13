@@ -58,6 +58,7 @@ type ReleaseInfo struct {
 	PublishedAt time.Time `json:"published_at"`
 	AssetName   string    `json:"asset_name"`
 	DownloadURL string    `json:"download_url"`
+	SHA256      string    `json:"sha256,omitempty"`
 	Size        int64     `json:"size"`
 }
 
@@ -66,6 +67,8 @@ type UpgradeOptions struct {
 	TagName     string `json:"tag_name"`
 	DownloadURL string `json:"download_url,omitempty"`
 	ProxyURL    string `json:"proxy_url,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	SkipVerify  bool   `json:"skip_verify,omitempty"`
 }
 
 // UpgradeResult reports the outcome of an upgrade or manual binary upload.

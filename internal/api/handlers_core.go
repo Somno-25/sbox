@@ -192,7 +192,10 @@ func (s *Server) buildConfigForNode(
 		OverridePatch: overridePatch,
 	}
 
-	members, _ := s.store.ListMembers(ctx)
+	members, err := s.store.ListMembers(ctx)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("list members: %w", err)
+	}
 	enabledMembers := make([]model.Member, 0, len(members))
 	memberByID := make(map[int64]model.Member, len(members))
 	for _, m := range members {
@@ -202,7 +205,10 @@ func (s *Server) buildConfigForNode(
 		}
 	}
 
-	certs, _ := s.store.ListCertificates(ctx, nodeID)
+	certs, err := s.store.ListCertificates(ctx, nodeID)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("list certificates: %w", err)
+	}
 	certByID := make(map[int64]model.Certificate, len(certs))
 	bundles := make([]cluster.CertFileBundle, 0)
 	for _, c := range certs {
@@ -216,13 +222,15 @@ func (s *Server) buildConfigForNode(
 		}
 	}
 
-	if inbounds, err := s.store.ListInbounds(ctx, nodeID); err == nil {
-		for _, ib := range inbounds {
-			if !ib.Enabled {
-				continue
-			}
-			in.Inbounds = append(in.Inbounds, s.buildInboundSpec(ib, nodeOS, nodeDataDir, enabledMembers, memberByID, certByID))
+	inbounds, err := s.store.ListInbounds(ctx, nodeID)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("list inbounds: %w", err)
+	}
+	for _, ib := range inbounds {
+		if !ib.Enabled {
+			continue
 		}
+		in.Inbounds = append(in.Inbounds, s.buildInboundSpec(ib, nodeOS, nodeDataDir, enabledMembers, memberByID, certByID))
 	}
 
 	if upstreams, err := s.store.ListUpstreamSubs(ctx, nodeID); err == nil {

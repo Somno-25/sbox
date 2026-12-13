@@ -77,9 +77,21 @@ func (h *panelTLSHolder) GetCertificate(_ *tls.ClientHelloInfo) (*tls.Certificat
 }
 
 // HandleCertChange reloads the in-memory certificate when settings or ACME renewals update it.
+// If the server is actively serving HTTPS (httpsActive == true), it NEVER clears the in-memory
+// certificate when panel_cert_id is set to 0 or the cert file is removed, preventing an immediate
+// TLS handshake outage until the process restarts.
 func (h *panelTLSHolder) HandleCertChange(httpsActive bool) {
+	if httpsActive {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ps, err := h.store.GetPanelSettings(ctx)
+		cancel()
+		if err == nil && ps.PanelCertID <= 0 {
+			log.Printf("warn: panel HTTPS disabled in settings; keeping active TLS certificate in memory until sbox-panel restarts")
+			return
+		}
+	}
 	if err := h.Reload(); err != nil {
-		log.Printf("warn: panel TLS reload failed: %v", err)
+		log.Printf("warn: panel TLS reload failed (keeping previous in-memory certificate if loaded): %v", err)
 		return
 	}
 	if h.HasCert() && !httpsActive {

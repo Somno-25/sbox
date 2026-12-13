@@ -23,6 +23,9 @@ import (
 // ErrNotFound is returned when a requested database record does not exist.
 var ErrNotFound = errors.New("record not found")
 
+// ErrDBClosed is returned when the database is temporarily closed (e.g. during live restore).
+var ErrDBClosed = errors.New("database is temporarily closed")
+
 // TrafficDeltaInput represents an incremental traffic delta for a member/inbound pair.
 type TrafficDeltaInput struct {
 	InboundTag string
@@ -271,6 +274,11 @@ func (s *Store) TableNames(ctx context.Context) ([]string, error) {
 // --- Settings CRUD ---
 
 func (s *Store) GetSetting(ctx context.Context, key string) (string, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return "", false, ErrDBClosed
+	}
 	var value string
 	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -332,8 +340,11 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 	return err
 }
 
-func (s *Store) GetAllSettings(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings`)
+func getAllSettingsFromDB(ctx context.Context, db *sql.DB) (map[string]string, error) {
+	if db == nil {
+		return nil, ErrDBClosed
+	}
+	rows, err := db.QueryContext(ctx, `SELECT key, value FROM settings`)
 	if err != nil {
 		return nil, err
 	}
@@ -348,6 +359,12 @@ func (s *Store) GetAllSettings(ctx context.Context) (map[string]string, error) {
 		out[k] = v
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) GetAllSettings(ctx context.Context) (map[string]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return getAllSettingsFromDB(ctx, s.db)
 }
 
 // NormalizeBasePath ensures a base path starts with "/" and has no trailing "/" (unless empty or "/").
@@ -663,6 +680,11 @@ func (s *Store) GetCertificate(ctx context.Context, id int64) (*model.Certificat
 
 // ListCertificates lists certificates for nodeID, or across all nodes when nodeID <= 0.
 func (s *Store) ListCertificates(ctx context.Context, nodeID int64) ([]model.Certificate, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, ErrDBClosed
+	}
 	var (
 		rows *sql.Rows
 		err  error
@@ -1095,6 +1117,11 @@ func (s *Store) DeleteInbound(ctx context.Context, id int64) error {
 func (s *Store) RecordTrafficDeltas(ctx context.Context, nodeID int64, now time.Time, deltas []TrafficDeltaInput) error {
 	if len(deltas) == 0 {
 		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return ErrDBClosed
 	}
 	if nodeID <= 0 {
 		nodeID = 1

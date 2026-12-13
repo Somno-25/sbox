@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -785,10 +786,28 @@ func compileDirect(spec InboundSpec) ([]map[string]any, error) {
 	return []map[string]any{ib}, nil
 }
 
+func isLoopbackListen(listen string) bool {
+	h := strings.Trim(strings.TrimSpace(listen), "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 func compileLocalProxy(spec InboundSpec) ([]map[string]any, error) {
 	var s localProxySettings
 	if err := decodeSettings(spec.Tag, spec.Settings, &s); err != nil {
 		return nil, err
+	}
+
+	if !isLoopbackListen(spec.Listen) {
+		if !s.AuthEnabled {
+			return nil, fmt.Errorf("configgen: inbound %q (%s) on public listen %q requires auth_enabled=true", spec.Tag, spec.Protocol, spec.Listen)
+		}
+		if len(spec.Members) == 0 {
+			return nil, fmt.Errorf("configgen: inbound %q (%s) on public listen %q requires at least one enabled member", spec.Tag, spec.Protocol, spec.Listen)
+		}
 	}
 
 	ib := map[string]any{

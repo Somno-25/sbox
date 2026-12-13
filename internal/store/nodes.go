@@ -226,7 +226,7 @@ func (s *Store) ensureLocalNode(ctx context.Context) error {
 		return nil
 	}
 
-	all, _ := s.GetAllSettings(ctx)
+	all, _ := getAllSettingsFromDB(ctx, s.db)
 	name := strings.TrimSpace(all[model.SettingInstanceID])
 	if name == "" {
 		name = "local-master"
@@ -292,6 +292,11 @@ func scanNode(scanner interface{ Scan(dest ...any) error }) (*model.Node, error)
 }
 
 func (s *Store) ListNodes(ctx context.Context) ([]model.Node, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, ErrDBClosed
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+nodeSelectColumns+` FROM nodes ORDER BY is_local DESC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -322,6 +327,11 @@ func (s *Store) GetNodeByToken(ctx context.Context, token string) (*model.Node, 
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, ErrNotFound
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, ErrDBClosed
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+nodeSelectColumns+` FROM nodes WHERE is_local = 0 AND token != ''`)
 	if err != nil {
@@ -428,6 +438,11 @@ type NodeRuntimeUpdate struct {
 
 // UpdateNodeRuntimeInfo persists runtime system info and auto-fills public IPs if currently empty.
 func (s *Store) UpdateNodeRuntimeInfo(ctx context.Context, nodeID int64, info NodeRuntimeUpdate) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return ErrDBClosed
+	}
 	ts := info.LastSeenAt
 	if ts.IsZero() {
 		ts = time.Now().UTC()

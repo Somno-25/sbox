@@ -635,6 +635,7 @@ func runResetAuth(args []string) error {
 	usernameFlag := fsFlags.String("username", "", "New admin username (keeps current or defaults to 'admin')")
 	passwordFlag := fsFlags.String("password", "", "New admin password (random password generated if omitted)")
 	disableTOTP := fsFlags.Bool("disable-totp", true, "Disable TOTP 2FA during rescue reset")
+	clearPasskeys := fsFlags.Bool("clear-passkeys", true, "Clear registered WebAuthn Passkeys and Access Key during rescue reset")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
@@ -691,6 +692,11 @@ func runResetAuth(args []string) error {
 		updates[model.SettingTOTPSecret] = ""
 		updates[model.SettingTOTPPendingSecret] = ""
 	}
+	if *clearPasskeys {
+		updates[model.SettingAccessKeyHash] = ""
+		updates[model.SettingAccessKeyHint] = ""
+		updates[model.SettingPasskeysJSON] = "[]"
+	}
 
 	if err := st.SetSettings(ctx, updates); err != nil {
 		return err
@@ -703,8 +709,9 @@ func runResetAuth(args []string) error {
 	} else {
 		fmt.Printf("New Password  : (updated as provided)\n")
 	}
-	fmt.Printf("TOTP Disabled : %v\n", *disableTOTP)
-	fmt.Printf("Web Base Path : %s\n", basePath)
+	fmt.Printf("TOTP Disabled    : %v\n", *disableTOTP)
+	fmt.Printf("Passkeys Cleared : %v\n", *clearPasskeys)
+	fmt.Printf("Web Base Path    : %s\n", basePath)
 	fmt.Printf("Note: Restart the running sbox-panel service so existing sessions are invalidated.\n")
 	return nil
 }

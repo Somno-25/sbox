@@ -585,13 +585,13 @@ verify_checksum() {
   ' "$checksums_file")"
 
   if [ -z "$expected" ]; then
-    log_warn "No checksum entry for '${asset_name}' in checksums.txt; skipping verification."
-    return 0
+    log_err "No checksum entry for '${asset_name}' in checksums.txt; aborting (pass --skip-verify to override)."
+    exit 1
   fi
 
   if ! actual="$(compute_sha256 "$artifact")"; then
-    log_warn "Neither sha256sum nor shasum found; skipping SHA-256 verification."
-    return 0
+    log_err "Neither sha256sum nor shasum found; cannot verify SHA-256 (pass --skip-verify to override)."
+    exit 1
   fi
 
   if [ "$actual" != "$expected" ]; then
@@ -692,10 +692,12 @@ prepare_binary() {
         if http_get_github_asset "$cs_api" "$cs_dl" "$cs_file"; then
           verify_checksum "$artifact" "$asset_name" "$cs_file"
         else
-          log_warn "Failed to download ${cs_name}; skipping SHA-256 verification."
+          log_err "Failed to download ${cs_name}; aborting SHA-256 verification (pass --skip-verify to override)."
+          exit 1
         fi
       else
-        log_warn "No checksums.txt asset found in release; skipping SHA-256 verification."
+        log_err "No checksums.txt asset found in release; aborting (pass --skip-verify to override)."
+        exit 1
       fi
     else
       log_warn "Skipping SHA-256 verification (--skip-verify)."

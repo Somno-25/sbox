@@ -1,0 +1,9 @@
+{
+  "install": "go mod download && npm --prefix web ci --no-audit --no-fund && npm --prefix web run build && CGO_ENABLED=0 go build -trimpath -ldflags=\"-s -w -X main.Version=dev\" -o sbox-panel.tmp ./cmd/sbox-panel && mv -f sbox-panel.tmp sbox-panel",
+  "terminals": [
+    {
+      "name": "sbox-panel",
+      "command": "./sbox-panel serve --data-dir ./data --listen 0.0.0.0:18080"
+    }
+  ]
+}

@@ -34,22 +34,23 @@ KillMode=mixed
 LimitNOFILE=1048576
 TasksMax=4096
 
-# Allow the managed sing-box core to bind privileged ports (80/443, ACME HTTP-01).
-# Add CAP_NET_ADMIN if you enable a sing-box TUN inbound.
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+# Allow the managed sing-box core to bind privileged ports (80/443, ACME HTTP-01)
+# and allow the built-in autotune engine to adjust whitelisted /proc/sys/net tunables.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ProtectKernelTunables=true
+ProtectKernelTunables=false
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
+ReadOnlyPaths=-/proc/sys/kernel -/proc/sys/vm -/proc/sys/fs
 # /var/lib/sbox-agent stores managed sing-box/config/certs; /usr/local/bin allows in-place self-upgrade.
-ReadWritePaths=/var/lib/sbox-agent /usr/local/bin
+ReadWritePaths=/var/lib/sbox-agent /usr/local/bin -/proc/sys/net -/etc/sysctl.d
 
 StandardOutput=journal
 StandardError=journal

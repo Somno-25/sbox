@@ -213,6 +213,11 @@ func (s *Server) buildAPIRouter() chi.Router {
 			r.Get("/core/config", s.handleCoreConfig)
 			r.Put("/core/config/override", s.handleCoreConfigOverride)
 
+			// Autonomous Network Tuning (node-scoped)
+			r.Get("/autotune/status", s.handleAutoTuneStatus)
+			r.Put("/autotune/enabled", s.handleAutoTuneSetEnabled)
+			r.Post("/autotune/restore", s.handleAutoTuneRestore)
+
 			r.Get("/logs/recent", s.handleLogsRecent)
 			r.Get("/logs/stream", s.handleLogsStream)
 

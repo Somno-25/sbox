@@ -17,6 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sbox-panel/sbox-panel/internal/autotune"
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
 	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
@@ -30,7 +31,7 @@ var (
 )
 
 // LocalDriver implements NodeController by directly invoking the Master's local
-// coremgr.Manager, telemetry.Hub, and cert helpers.
+// coremgr.Manager, telemetry.Hub, autotune.Engine, and cert helpers.
 type LocalDriver struct {
 	nodeID       int64
 	dataDir      string
@@ -38,6 +39,9 @@ type LocalDriver struct {
 	startedAt    time.Time
 	core         *coremgr.Manager
 	tel          *telemetry.Hub
+
+	autoTuneMu sync.RWMutex
+	autoTuner  *autotune.Engine
 }
 
 // NewLocalDriver constructs a LocalDriver for the Master's embedded local node (typically nodeID=1).
@@ -62,6 +66,20 @@ func NewLocalDriver(nodeID int64, dataDir, panelVersion string, core *coremgr.Ma
 	}
 }
 
+// SetAutoTuner attaches the local node's autonomous network tuning engine.
+func (d *LocalDriver) SetAutoTuner(eng *autotune.Engine) {
+	d.autoTuneMu.Lock()
+	d.autoTuner = eng
+	d.autoTuneMu.Unlock()
+}
+
+func (d *LocalDriver) getAutoTuner() *autotune.Engine {
+	d.autoTuneMu.RLock()
+	eng := d.autoTuner
+	d.autoTuneMu.RUnlock()
+	return eng
+}
+
 func (d *LocalDriver) NodeID() int64   { return d.nodeID }
 func (d *LocalDriver) IsLocal() bool   { return true }
 func (d *LocalDriver) IsOnline() bool  { return true }
@@ -82,6 +100,11 @@ func (d *LocalDriver) RuntimeState() NodeRuntimeState {
 	} else {
 		snap.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
+	var atStatus *autotune.Status
+	if eng := d.getAutoTuner(); eng != nil {
+		st := eng.Status()
+		atStatus = &st
+	}
 
 	uptime := int64(time.Since(d.startedAt).Seconds())
 	if uptime < 0 {
@@ -99,6 +122,7 @@ func (d *LocalDriver) RuntimeState() NodeRuntimeState {
 		UptimeSec:    uptime,
 		Core:         coreStatus,
 		Metrics:      snap,
+		AutoTune:     atStatus,
 		LastSeenAt:   time.Now().UTC(),
 	}
 }
@@ -154,6 +178,9 @@ func (d *LocalDriver) ApplyConfig(ctx context.Context, cfgJSON []byte, certs []C
 	}
 	if len(bytes.TrimSpace(cfgJSON)) == 0 {
 		return nil
+	}
+	if eng := d.getAutoTuner(); eng != nil {
+		eng.NotifyConfigChanged(cfgJSON)
 	}
 	if d.core == nil {
 		return errors.New("core manager not initialized")
@@ -352,6 +379,35 @@ func (d *LocalDriver) UpgradePanel(ctx context.Context, opts selfupgrade.Upgrade
 	opts.CurrentVersion = d.panelVersion
 	res, _, err := selfupgrade.PrepareUpgrade(ctx, opts)
 	return res, err
+}
+
+func (d *LocalDriver) AutoTuneStatus(_ context.Context) (autotune.Status, error) {
+	eng := d.getAutoTuner()
+	if eng == nil {
+		return autotune.Status{
+			Enabled:          false,
+			Capability:       autotune.CapabilityReadOnly,
+			CapabilityReason: "自动调优引擎未初始化",
+			State:            autotune.StateReadOnly,
+		}, nil
+	}
+	return eng.Status(), nil
+}
+
+func (d *LocalDriver) SetAutoTuneEnabled(_ context.Context, enabled bool) (autotune.Status, error) {
+	eng := d.getAutoTuner()
+	if eng == nil {
+		return autotune.Status{}, errors.New("autotune engine not initialized")
+	}
+	return eng.SetEnabled(enabled), nil
+}
+
+func (d *LocalDriver) RestoreAutoTuneBaseline(_ context.Context) (autotune.Status, error) {
+	eng := d.getAutoTuner()
+	if eng == nil {
+		return autotune.Status{}, errors.New("autotune engine not initialized")
+	}
+	return eng.RestoreBaseline()
 }
 
 // --- RemoteDriver (WebSocket RPC Multiplexer + Telemetry/Log Receiver) ---
@@ -779,6 +835,30 @@ func (r *RemoteDriver) DetectPublicIPs(ctx context.Context) (string, string, err
 	return res.PublicIPv4, res.PublicIPv6, nil
 }
 
+func (r *RemoteDriver) AutoTuneStatus(ctx context.Context) (autotune.Status, error) {
+	var res autotune.Status
+	if err := r.call(ctx, MethodAutoTuneStatus, struct{}{}, &res, defaultRPCTimeout); err != nil {
+		return autotune.Status{}, err
+	}
+	return res, nil
+}
+
+func (r *RemoteDriver) SetAutoTuneEnabled(ctx context.Context, enabled bool) (autotune.Status, error) {
+	var res autotune.Status
+	if err := r.call(ctx, MethodAutoTuneSetEnabled, autoTuneSetEnabledReq{Enabled: enabled}, &res, defaultRPCTimeout); err != nil {
+		return autotune.Status{}, err
+	}
+	return res, nil
+}
+
+func (r *RemoteDriver) RestoreAutoTuneBaseline(ctx context.Context) (autotune.Status, error) {
+	var res autotune.Status
+	if err := r.call(ctx, MethodAutoTuneRestore, struct{}{}, &res, defaultRPCTimeout); err != nil {
+		return autotune.Status{}, err
+	}
+	return res, nil
+}
+
 // --- Internal Transport & Stream Loops ---
 
 func (r *RemoteDriver) call(ctx context.Context, method string, reqPayload any, respOut any, timeout time.Duration) error {
@@ -954,6 +1034,9 @@ func (r *RemoteDriver) dispatchInbound(env wireEnvelope) {
 		r.stateMu.Lock()
 		r.state.Metrics = frame.Snapshot
 		r.state.Core = frame.Core
+		if frame.AutoTune != nil {
+			r.state.AutoTune = frame.AutoTune
+		}
 		r.state.MemBytes = frame.MemBytes
 		r.state.UptimeSec = frame.UptimeSec
 		r.state.LastSeenAt = time.Now().UTC()

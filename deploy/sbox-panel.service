@@ -24,25 +24,28 @@ LimitNOFILE=1048576
 TasksMax=4096
 
 # Grant privileged port binding (ports 80/443 for ACME HTTP-01, HTTPS, and proxy
-# inbounds) while dropping unnecessary root capabilities.
-# Add CAP_NET_ADMIN if enabling a sing-box TUN inbound.
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+# inbounds) and CAP_NET_ADMIN for zero-touch autonomous network sysctl tuning
+# (and optional sing-box TUN inbounds) while dropping unnecessary root capabilities.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 
 # Filesystem & kernel hardening. /var/lib/sbox-panel remains writable and
 # executable for managed /var/lib/sbox-panel/bin/sing-box; /usr/local/bin
-# remains writable for Web UI in-place self-upgrade.
+# remains writable for Web UI in-place self-upgrade; only /proc/sys/net and
+# /etc/sysctl.d are writable for whitelisted autonomous network tuning while
+# non-network kernel tunables remain strictly read-only.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 # Set ProtectHome=read-only if referencing external TLS certificates under /root or /home
 ProtectHome=true
-ProtectKernelTunables=true
+ProtectKernelTunables=false
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=/var/lib/sbox-panel /usr/local/bin
+ReadOnlyPaths=-/proc/sys/kernel -/proc/sys/vm -/proc/sys/fs
+ReadWritePaths=/var/lib/sbox-panel /usr/local/bin -/proc/sys/net -/etc/sysctl.d
 
 StandardOutput=journal
 StandardError=journal

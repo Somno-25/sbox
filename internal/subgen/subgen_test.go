@@ -883,3 +883,91 @@ func TestV120SnellAllFormats(t *testing.T) {
 		t.Errorf("unexpected singbox Snell HTTP outbound: %+v", s1)
 	}
 }
+
+func TestClientAdaptationSafeDefaults(t *testing.T) {
+	in := RenderInput{
+		Member: MemberCred{
+			Name:     "alice",
+			UUID:     "11111111-2222-3333-4444-555555555555",
+			Password: "secret-password",
+		},
+		Nodes: []NodeEndpoint{
+			{NodeID: 1, NodeName: "JP", PublicIPv4: "203.0.113.10"},
+		},
+		Inbounds: []InboundEntry{
+			{
+				ID:         1,
+				NodeID:     1,
+				Name:       "VLESS Reality",
+				Tag:        "vless-rel",
+				Protocol:   "vless",
+				ListenPort: 443,
+				Settings:   json.RawMessage(`{"tls_mode":"reality","reality_public_key":"pubkey","server_name":"www.apple.com"}`),
+			},
+			{
+				ID:         2,
+				NodeID:     1,
+				Name:       "Hy2 BBR",
+				Tag:        "hy2-bbr",
+				Protocol:   "hysteria2",
+				ListenPort: 8443,
+				Settings:   json.RawMessage(`{"up_mbps":200,"down_mbps":500,"ignore_client_bandwidth":true}`),
+			},
+		},
+	}
+
+	sbOut, err := Render(in, "singbox")
+	if err != nil {
+		t.Fatalf("Render(singbox): %v", err)
+	}
+	var sbDoc map[string]any
+	if err := json.Unmarshal([]byte(sbOut.Content), &sbDoc); err != nil {
+		t.Fatalf("unmarshal singbox: %v", err)
+	}
+	obMap := make(map[string]map[string]any)
+	for _, o := range sbDoc["outbounds"].([]any) {
+		m := o.(map[string]any)
+		obMap[m["tag"].(string)] = m
+	}
+
+	vless := obMap["[JP] VLESS Reality"]
+	if vless["packet_encoding"] != "xudp" || vless["udp_fragment"] != true {
+		t.Errorf("expected sing-box VLESS xudp + udp_fragment=true, got %+v", vless)
+	}
+	if _, hasTFO := vless["tcp_fast_open"]; hasTFO {
+		t.Errorf("expected sing-box client not to force tcp_fast_open")
+	}
+
+	hy2 := obMap["[JP] Hy2 BBR"]
+	if hy2["udp_fragment"] != true {
+		t.Errorf("expected sing-box Hysteria2 udp_fragment=true, got %+v", hy2)
+	}
+	if _, hasUp := hy2["up_mbps"]; hasUp {
+		t.Errorf("expected Hysteria2 up_mbps omitted when ignore_client_bandwidth=true: %+v", hy2)
+	}
+	if _, hasDown := hy2["down_mbps"]; hasDown {
+		t.Errorf("expected Hysteria2 down_mbps omitted when ignore_client_bandwidth=true: %+v", hy2)
+	}
+
+	clashOut, err := Render(in, "clash")
+	if err != nil {
+		t.Fatalf("Render(clash): %v", err)
+	}
+	var clashDoc struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal([]byte(clashOut.Content), &clashDoc); err != nil {
+		t.Fatalf("unmarshal clash: %v", err)
+	}
+	for _, p := range clashDoc.Proxies {
+		if p["type"] == "hysteria2" {
+			if _, hasUp := p["up"]; hasUp {
+				t.Errorf("expected Clash Hysteria2 up omitted when ignore_client_bandwidth=true: %+v", p)
+			}
+			if _, hasDown := p["down"]; hasDown {
+				t.Errorf("expected Clash Hysteria2 down omitted when ignore_client_bandwidth=true: %+v", p)
+			}
+		}
+	}
+}
+

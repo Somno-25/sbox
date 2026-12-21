@@ -14,6 +14,7 @@ import { useNode } from "@/contexts/NodeContext";
 import { Badge, Panel, StatusDot } from "@/components/ui/primitives";
 import { ThroughputChart } from "@/components/ThroughputChart";
 import { TrafficHistoryPanel } from "@/components/TrafficHistoryPanel";
+import { AutoTuneCard } from "@/components/AutoTuneCard";
 import { LogTerminal } from "@/components/LogTerminal";
 import { CoreConfigEditor } from "@/components/CoreConfigEditor";
 import { ConnectionsPage } from "@/pages/ConnectionsPage";
@@ -193,6 +194,8 @@ export function CoreLogsPage({ live, route, onNavigate }: CoreLogsPageProps) {
               </div>
             </div>
           </div>
+
+          <AutoTuneCard nodeId={activeNodeId} offline={nodeOffline} />
 
           <TrafficHistoryPanel mode="node" />
         </div>

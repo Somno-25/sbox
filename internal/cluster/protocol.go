@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sbox-panel/sbox-panel/internal/autotune"
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
 	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
@@ -94,6 +95,7 @@ type NodeRuntimeState struct {
 	UptimeSec    int64              `json:"uptime_sec"`
 	Core         coremgr.Status     `json:"core"`
 	Metrics      telemetry.Snapshot `json:"metrics"`
+	AutoTune     *autotune.Status   `json:"autotune,omitempty"`
 	LastSeenAt   time.Time          `json:"last_seen_at"`
 }
 
@@ -129,6 +131,9 @@ type NodeController interface {
 	CheckLocalPort(ctx context.Context, network string, port int) (LocalPortCheckResult, error)
 	ProbeExternalPort(ctx context.Context, req ExternalPortProbeRequest) (ExternalPortProbeResult, error)
 	UpgradePanel(ctx context.Context, opts selfupgrade.UpgradeOptions) (selfupgrade.UpgradeResult, error)
+	AutoTuneStatus(ctx context.Context) (autotune.Status, error)
+	SetAutoTuneEnabled(ctx context.Context, enabled bool) (autotune.Status, error)
+	RestoreAutoTuneBaseline(ctx context.Context) (autotune.Status, error)
 }
 
 // HubCallbacks wires authentication, lifecycle notifications, and remote traffic accounting into Hub.
@@ -184,7 +189,14 @@ const (
 	MethodNetProbeExternalPort = "net.probe_external_port"
 	MethodPanelSelfUpgrade     = "panel.self_upgrade"
 	MethodToolsDetectIP        = "tools.detect_ip"
+	MethodAutoTuneStatus       = "autotune.status"
+	MethodAutoTuneSetEnabled   = "autotune.set_enabled"
+	MethodAutoTuneRestore      = "autotune.restore"
 )
+
+type autoTuneSetEnabledReq struct {
+	Enabled bool `json:"enabled"`
+}
 
 // DetectIPResult is returned by Agent RPC tools.detect_ip.
 type DetectIPResult struct {
@@ -204,6 +216,7 @@ type wireEnvelope struct {
 type telemetryFrame struct {
 	Snapshot  telemetry.Snapshot `json:"snapshot"`
 	Core      coremgr.Status     `json:"core"`
+	AutoTune  *autotune.Status   `json:"autotune,omitempty"`
 	MemBytes  uint64             `json:"mem_bytes"`
 	UptimeSec int64              `json:"uptime_sec"`
 }

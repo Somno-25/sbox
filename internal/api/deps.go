@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sbox-panel/sbox-panel/internal/auth"
+	"github.com/sbox-panel/sbox-panel/internal/autotune"
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/cluster"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
@@ -348,4 +349,41 @@ func (c *fallbackLocalController) UpgradePanel(ctx context.Context, opts selfupg
 	opts.CurrentVersion = c.version
 	res, _, err := selfupgrade.PrepareUpgrade(ctx, opts)
 	return res, err
+}
+func (c *fallbackLocalController) AutoTuneStatus(_ context.Context) (autotune.Status, error) {
+	return autotune.Status{
+		Enabled:          true,
+		Capability:       autotune.CapabilityReadOnly,
+		CapabilityReason: "standalone fallback hub",
+		State:            autotune.StateReadOnly,
+		MemoryTier:       autotune.MemoryTier1G,
+		RecentEvents:     []autotune.AdjustmentEvent{},
+		UpdatedAt:        time.Now().UTC(),
+	}, nil
+}
+func (c *fallbackLocalController) SetAutoTuneEnabled(_ context.Context, enabled bool) (autotune.Status, error) {
+	st := autotune.StateReadOnly
+	if !enabled {
+		st = autotune.StatePaused
+	}
+	return autotune.Status{
+		Enabled:          enabled,
+		Capability:       autotune.CapabilityReadOnly,
+		CapabilityReason: "standalone fallback hub",
+		State:            st,
+		MemoryTier:       autotune.MemoryTier1G,
+		RecentEvents:     []autotune.AdjustmentEvent{},
+		UpdatedAt:        time.Now().UTC(),
+	}, nil
+}
+func (c *fallbackLocalController) RestoreAutoTuneBaseline(_ context.Context) (autotune.Status, error) {
+	return autotune.Status{
+		Enabled:          false,
+		Capability:       autotune.CapabilityReadOnly,
+		CapabilityReason: "standalone fallback hub",
+		State:            autotune.StatePaused,
+		MemoryTier:       autotune.MemoryTier1G,
+		RecentEvents:     []autotune.AdjustmentEvent{},
+		UpdatedAt:        time.Now().UTC(),
+	}, nil
 }

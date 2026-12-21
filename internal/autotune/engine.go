@@ -20,20 +20,15 @@ const (
 	defaultPersistConfPath    = "/etc/sysctl.d/99-sbox-autotune.conf"
 	maxRecentEvents           = 20
 
-	memGuardTriggerPct   = 15.0
-	memGuardRecoverPct   = 25.0
-	smallPacketMaxBytes  = 450.0
-	largePacketMinBytes  = 900.0
-	throughputMinBps     = 512 * 1024 // 512 KiB/s
-	activeMinPacketRate  = 5.0        // 5 pkt/s
-	udpDropBoostDelta    = 10
-	udpDropMinAvailPct   = 30.0
-	rollbackWatchTicks   = 3
-	rollbackMinOutSegs   = 200
-	rollbackMinRetrans   = 5.0 // %
-	rollbackMinDeltaPct  = 3.0 // %
-	debounceRequiredHits = 2
-	maxUDPBoostLevel     = 2
+	memGuardTriggerPct  = 15.0
+	memGuardRecoverPct  = 25.0
+	udpDropBoostDelta   = 10
+	udpDropMinAvailPct  = 30.0
+	rollbackWatchTicks  = 3
+	rollbackMinOutSegs  = 200
+	rollbackMinRetrans  = 5.0 // %
+	rollbackMinDeltaPct = 3.0 // %
+	maxUDPBoostLevel    = 2
 )
 
 type persistedState struct {
@@ -59,8 +54,10 @@ type degradeWatch struct {
 	preRetransRate float64
 }
 
-// Engine runs zero-touch autonomous Linux network stack tuning with hysteresis,
-// memory safety ceilings, and automatic degradation rollback.
+// Engine deploys a deterministic, RAM-bounded Linux network stack baseline (BBR + FQ +
+// BDP-sized autotuning ceilings + 128 KiB tcp_notsent_lowat) and enforces three
+// deterministic guardrails: OOM memory protection, reactive UDP receive-buffer drop
+// expansion, and baseline self-healing with degradation rollback.
 type Engine struct {
 	dataDir            string
 	interval           time.Duration
@@ -89,8 +86,6 @@ type Engine struct {
 	udpBoostLevel        int
 	cooldownUntil        time.Time
 	blockedUntil         map[State]time.Time
-	pendingCandidate     State
-	pendingHits          int
 	watch                degradeWatch
 	lastApplied          map[string]string
 
@@ -260,18 +255,29 @@ func (e *Engine) Bootstrap() {
 		e.logf("warn", "autotune failed to save baseline snapshot: %v", err)
 	}
 
+	// Clean up deprecated keys (tcp_fastopen, rmem_default, wmem_default) back to their
+	// saved OS baseline values when upgrading from pre-v2.2.0 releases.
+	legacyRestored := e.restoreLegacyKeysLocked()
+
 	targetState := StateBalanced
-	reasonText := fmt.Sprintf("启动自动基线调优（内存档位 %s，UDP 协议=%v）", e.memoryTier, e.hasUDPWorkload)
+	e.udpBoostLevel = 0
+	reasonText := fmt.Sprintf("已部署最优内核基线（BBR/FQ + 128KB lowat + 内存档位 %s，内核逐连接自动伸缩）", e.memoryTier)
 	if e.metrics.MemTotalBytes > 0 && e.metrics.MemAvailablePct < memGuardTriggerPct {
 		targetState = StateMemGuard
-		reasonText = fmt.Sprintf("启动检测到可用内存偏低 (%.1f%%)，直接进入内存保护档", e.metrics.MemAvailablePct)
+		reasonText = fmt.Sprintf("启动检测到可用内存偏低 (%.1f%% < %.0f%%)，直接进入内存安全保护档 (4MB 上限)", e.metrics.MemAvailablePct, memGuardTriggerPct)
 	}
 
 	profile := e.buildProfileLocked(targetState)
 	changes, applyErr := e.applyProfileLocked(profile)
+	for k, v := range legacyRestored {
+		changes[k] = v
+	}
 	e.state = targetState
 	e.stateReason = reasonText
 	e.refreshSnapshotLocked(now)
+	// Always sync /etc/sysctl.d/99-sbox-autotune.conf on boot so upgraded nodes immediately
+	// purge legacy keys (tcp_fastopen, rmem_default, wmem_default) from the persisted file.
+	e.persistCurrentLocked()
 
 	if applyErr != nil {
 		e.logf("warn", "autotune bootstrap partial apply: %v", applyErr)
@@ -284,7 +290,6 @@ func (e *Engine) Bootstrap() {
 			Reason:    reasonText,
 			Changes:   changes,
 		})
-		e.persistCurrentLocked()
 		e.logf("info", "autotune bootstrap applied %d sysctl parameters (state=%s, tier=%s, cc=%s, qdisc=%s)",
 			len(changes), targetState, e.memoryTier, e.current.CongestionControl, e.current.DefaultQdisc)
 	} else {
@@ -303,7 +308,7 @@ func (e *Engine) Bootstrap() {
 	}
 }
 
-// Step executes one closed-loop sample + decision cycle. Exported for deterministic unit tests.
+// Step executes one deterministic observability + guardrail cycle. Exported for unit tests.
 func (e *Engine) Step() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -328,23 +333,23 @@ func (e *Engine) Step() {
 		return
 	}
 
-	// 1. Highest priority: Memory safety guard (immediate, no cooldown).
+	// 1. Highest priority: OOM memory safety guardrail (immediate, no cooldown).
 	if e.metrics.MemTotalBytes > 0 && e.metrics.MemAvailablePct < memGuardTriggerPct {
 		if e.state != StateMemGuard {
-			e.transitionLocked(now, StateMemGuard, fmt.Sprintf("可用内存降至 %.1f%% (< %.0f%%)，自动收缩 socket 缓冲防 OOM", e.metrics.MemAvailablePct, memGuardTriggerPct), false)
+			e.udpBoostLevel = 0
+			e.transitionLocked(now, StateMemGuard, fmt.Sprintf("可用内存降至 %.1f%% (< %.0f%%)，自动收缩 socket 缓冲上限至 4MB 防 OOM", e.metrics.MemAvailablePct, memGuardTriggerPct), false)
 			e.watch.active = false
-			e.pendingHits = 0
 		}
 		return
 	}
 	if e.state == StateMemGuard {
 		if e.metrics.MemAvailablePct >= memGuardRecoverPct {
-			e.transitionLocked(now, StateBalanced, fmt.Sprintf("可用内存恢复至 %.1f%% (≥ %.0f%%)，退出内存保护恢复均衡档", e.metrics.MemAvailablePct, memGuardRecoverPct), false)
+			e.transitionLocked(now, StateBalanced, fmt.Sprintf("可用内存恢复至 %.1f%% (≥ %.0f%%)，退出内存保护并恢复最优基线", e.metrics.MemAvailablePct, memGuardRecoverPct), false)
 		}
 		return
 	}
 
-	// 2. Degradation auto-rollback watch after recent state transitions.
+	// 2. Degradation auto-rollback watch after recent guardrail transitions (e.g. udp_boost).
 	if e.watch.active {
 		if e.metrics.TCPOutSegsDelta >= rollbackMinOutSegs &&
 			e.metrics.TCPRetransRate >= rollbackMinRetrans &&
@@ -356,6 +361,9 @@ func (e *Engine) Step() {
 			}
 			e.watch.active = false
 			e.degradeRollbackCount++
+			if badState == StateUDPBoost {
+				e.udpBoostLevel = 0
+			}
 			e.blockedUntil[badState] = now.Add(e.degradeBlockWindow)
 			reason := fmt.Sprintf("切换至 %s 后 TCP 重传率升至 %.2f%%（切换前 %.2f%%），自动回滚至 %s 并冷却 %s",
 				badState, e.metrics.TCPRetransRate, e.watch.preRetransRate, revertState, e.degradeBlockWindow)
@@ -369,93 +377,29 @@ func (e *Engine) Step() {
 		}
 	}
 
-	// 3. Baseline self-healing: recover if BBR or qdisc was externally tampered.
+	// 3. Baseline self-healing: recover immediately if BBR or FQ was externally overwritten.
 	e.healCoreBaselineLocked(now)
 
-	// 4. UDP receive-buffer drop self-healing (e.g. Hysteria2 / TUIC burst drops).
+	// 4. Reactive UDP receive-buffer drop guardrail (only acts on real UdpRcvbufErrors deltas).
 	if e.metrics.UDPRcvbufErrorsDelta >= udpDropBoostDelta &&
 		(e.metrics.MemTotalBytes == 0 || e.metrics.MemAvailablePct >= udpDropMinAvailPct) &&
 		e.udpBoostLevel < maxUDPBoostLevel &&
 		!e.isStateBlockedLocked(StateUDPBoost, now) &&
 		!now.Before(e.cooldownUntil) {
 		e.udpBoostLevel++
-		reason := fmt.Sprintf("检测到 UDP 接收缓冲丢包 +%d，自动阶梯扩容 UDP/socket 缓冲（等级 %d/%d）",
+		reason := fmt.Sprintf("检测到真实 UDP 接收缓冲丢包 +%d，自动阶梯扩容 rmem_max/wmem_max（等级 %d/%d）",
 			e.metrics.UDPRcvbufErrorsDelta, e.udpBoostLevel, maxUDPBoostLevel)
 		prevRetrans := e.metrics.TCPRetransRate
 		prevState := e.state
 		e.transitionLocked(now, StateUDPBoost, reason, false)
 		e.armWatchLocked(prevState, StateUDPBoost, prevRetrans)
 		e.cooldownUntil = now.Add(e.cooldown)
-		e.pendingHits = 0
 		return
 	}
-
-	// 5. Packet-size & throughput adaptive state machine (with cooldown + 2-tick debounce).
-	if now.Before(e.cooldownUntil) {
-		return
-	}
-	if e.metrics.PacketRate < activeMinPacketRate {
-		e.pendingHits = 0
-		e.pendingCandidate = ""
-		return
-	}
-
-	candidate := StateBalanced
-	candidateReason := ""
-	switch {
-	case e.metrics.AvgPacketBytes > 0 && e.metrics.AvgPacketBytes < smallPacketMaxBytes:
-		candidate = StateLowLatency
-		candidateReason = fmt.Sprintf("检测到小包交互流量（均包长 %.0f B，速率 %.0f pkt/s），收紧 tcp_notsent_lowat 降低延迟抖动",
-			e.metrics.AvgPacketBytes, e.metrics.PacketRate)
-	case e.metrics.AvgPacketBytes > largePacketMinBytes &&
-		e.metrics.ThroughputBps >= throughputMinBps &&
-		(e.metrics.MemTotalBytes == 0 || e.metrics.MemAvailablePct >= memGuardRecoverPct):
-		candidate = StateThroughput
-		candidateReason = fmt.Sprintf("检测到大包高吞吐流量（均包长 %.0f B，速率 %.1f MiB/s），放宽发送缓冲释放长肥管道吞吐",
-			e.metrics.AvgPacketBytes, e.metrics.ThroughputBps/(1024*1024))
-	default:
-		candidate = StateBalanced
-		candidateReason = fmt.Sprintf("流量回归混合特征（均包长 %.0f B），切换回均衡自动调优档", e.metrics.AvgPacketBytes)
-	}
-
-	if candidate == e.state {
-		e.pendingHits = 0
-		e.pendingCandidate = ""
-		return
-	}
-	// Avoid oscillating out of UDPBoost back to Balanced immediately unless small/large packet shift occurs.
-	if e.state == StateUDPBoost && candidate == StateBalanced {
-		e.pendingHits = 0
-		e.pendingCandidate = ""
-		return
-	}
-	if e.isStateBlockedLocked(candidate, now) {
-		e.pendingHits = 0
-		e.pendingCandidate = ""
-		return
-	}
-
-	if e.pendingCandidate == candidate {
-		e.pendingHits++
-	} else {
-		e.pendingCandidate = candidate
-		e.pendingHits = 1
-	}
-	if e.pendingHits < debounceRequiredHits {
-		return
-	}
-
-	prevState := e.state
-	prevRetrans := e.metrics.TCPRetransRate
-	e.pendingHits = 0
-	e.pendingCandidate = ""
-	e.transitionLocked(now, candidate, candidateReason, false)
-	e.armWatchLocked(prevState, candidate, prevRetrans)
-	e.cooldownUntil = now.Add(e.cooldown)
 }
 
-// NotifyConfigChanged re-evaluates whether sing-box runs UDP-heavy protocols (Hysteria2/TUIC/WireGuard)
-// and immediately upgrades socket buffers if needed.
+// NotifyConfigChanged records whether sing-box runs UDP-heavy protocols (Hysteria2/TUIC/WireGuard)
+// and ensures the RAM-safe baseline is applied.
 func (e *Engine) NotifyConfigChanged(cfgJSON []byte) {
 	hasUDP := detectUDPWorkloadFromConfig(cfgJSON)
 
@@ -475,9 +419,9 @@ func (e *Engine) NotifyConfigChanged(cfgJSON []byte) {
 	changes, _ := e.applyProfileLocked(profile)
 	e.refreshSnapshotLocked(now)
 	if len(changes) > 0 {
-		reason := "检测到节点配置变更，自动重新对齐 TCP/UDP 缓冲区"
+		reason := "检测到节点配置变更，自动重新对齐 TCP/UDP 缓冲区上限"
 		if hasUDP {
-			reason = "检测到节点启用 UDP/QUIC 协议（Hysteria2/TUIC/WireGuard），自动提高 UDP 缓冲区下限"
+			reason = "检测到节点启用 UDP/QUIC 协议（Hysteria2/TUIC/WireGuard），确认 UDP 缓冲区上限"
 		}
 		e.recordEventLocked(AdjustmentEvent{
 			Timestamp: now,
@@ -510,7 +454,6 @@ func (e *Engine) SetEnabled(enabled bool) Status {
 		e.state = StatePaused
 		e.stateReason = "用户已暂停自动调优（保持当前内核参数）"
 		e.watch.active = false
-		e.pendingHits = 0
 		if prev != StatePaused {
 			e.recordEventLocked(AdjustmentEvent{
 				Timestamp: now,
@@ -523,9 +466,9 @@ func (e *Engine) SetEnabled(enabled bool) Status {
 		return e.statusLocked()
 	}
 
-	// Resuming: ensure baseline saved and apply balanced profile immediately.
+	// Resuming: ensure baseline saved and apply optimal baseline immediately.
 	_ = e.ensureBaselineLocked(now)
-	e.transitionLocked(now, StateBalanced, "恢复全自动网络调优，重新应用安全基线", false)
+	e.transitionLocked(now, StateBalanced, "恢复全自动网络调优，重新应用最优内核基线", false)
 	e.updatedAt = now
 	return e.statusLocked()
 }
@@ -548,7 +491,8 @@ func (e *Engine) RestoreBaseline() (Status, error) {
 	now := e.nowFn()
 	changes := make(map[string]string)
 	var firstErr error
-	for _, k := range managedSysctlKeys {
+	allRestoreKeys := append(append([]string(nil), managedSysctlKeys...), legacySysctlKeys...)
+	for _, k := range allRestoreKeys {
 		origVal, ok := bf.Values[k]
 		if !ok || strings.TrimSpace(origVal) == "" {
 			continue
@@ -573,7 +517,6 @@ func (e *Engine) RestoreBaseline() (Status, error) {
 	e.state = StatePaused
 	e.stateReason = "已恢复原始系统内核参数并暂停自动调优"
 	e.watch.active = false
-	e.pendingHits = 0
 	e.udpBoostLevel = 0
 	e.refreshSnapshotLocked(now)
 	e.recordEventLocked(AdjustmentEvent{
@@ -717,14 +660,20 @@ func (e *Engine) healCoreBaselineLocked(now time.Time) {
 	}
 }
 
-// buildProfileLocked computes the safe, memory-bounded sysctl target map for the desired state.
+// buildProfileLocked computes the deterministic, RAM-bounded Linux network stack profile
+// grounded in Cloudflare (2022), ESnet FasterData, NaiveProxy, Hysteria 2, and quic-go
+// production best practices:
+//   - BBR + FQ pacing
+//   - RAM-safe BDP buffer ceilings (8 / 16 / 32 MiB), letting Linux's per-socket autotuner
+//     (tcp_moderate_rcvbuf) scale each small/large flow dynamically in microseconds
+//   - Small initial tcp_wmem (16 KiB) & untouched rmem_default/wmem_default so idle sockets
+//     do not waste memory on small VPSs
+//   - Steady tcp_notsent_lowat = 128 KiB (eliminates 4 GiB default send bloat without starving BBR)
+//   - No tcp_fastopen (avoids distinct DPI fingerprint per NaiveProxy guidance)
 func (e *Engine) buildProfileLocked(st State) map[string]string {
 	type tierLimits struct {
-		baseBuf    int64
-		highBuf    int64
-		udpFloor   int64
+		bufMax     int64
 		udpCeiling int64
-		defBuf     int64
 		somaxconn  int64
 		backlog    int64
 	}
@@ -733,101 +682,63 @@ func (e *Engine) buildProfileLocked(st State) map[string]string {
 	switch e.memoryTier {
 	case MemoryTier512M:
 		lim = tierLimits{
-			baseBuf:    4 << 20,  // 4 MiB
-			highBuf:    8 << 20,  // 8 MiB
-			udpFloor:   8 << 20,  // 8 MiB
+			bufMax:     8 << 20,  // 8 MiB (covers quic-go 7.5 MB min + WAN BDP safely)
 			udpCeiling: 12 << 20, // 12 MiB
-			defBuf:     262144,   // 256 KiB
 			somaxconn:  4096,
 			backlog:    4096,
 		}
 	case MemoryTier1G:
 		lim = tierLimits{
-			baseBuf:    8 << 20,  // 8 MiB
-			highBuf:    16 << 20, // 16 MiB
-			udpFloor:   12 << 20, // 12 MiB
-			udpCeiling: 16 << 20, // 16 MiB
-			defBuf:     524288,   // 512 KiB
+			bufMax:     16 << 20, // 16 MiB (Hysteria 2 official recommendation + 1G WAN BDP)
+			udpCeiling: 24 << 20, // 24 MiB
 			somaxconn:  8192,
 			backlog:    8192,
 		}
 	case MemoryTier2G:
 		lim = tierLimits{
-			baseBuf:    16 << 20, // 16 MiB
-			highBuf:    24 << 20, // 24 MiB
-			udpFloor:   16 << 20, // 16 MiB
+			bufMax:     16 << 20, // 16 MiB
 			udpCeiling: 32 << 20, // 32 MiB
-			defBuf:     524288,   // 512 KiB
 			somaxconn:  16384,
 			backlog:    16384,
 		}
 	default: // 4g+
 		lim = tierLimits{
-			baseBuf:    16 << 20, // 16 MiB
-			highBuf:    32 << 20, // 32 MiB
-			udpFloor:   16 << 20, // 16 MiB
+			bufMax:     32 << 20, // 32 MiB (ESnet 100ms WAN cap without vanilla tcp_collapse spikes)
 			udpCeiling: 32 << 20, // 32 MiB
-			defBuf:     1048576,  // 1 MiB
 			somaxconn:  32768,
 			backlog:    32768,
 		}
 	}
 
-	rmemMax := lim.baseBuf
-	wmemMax := lim.baseBuf
-	tcpBufMax := lim.baseBuf
-	notsentLowat := int64(32768) // 32 KiB balanced default
-	rmemDef := lim.defBuf
-	wmemDef := lim.defBuf
-
-	if e.hasUDPWorkload {
-		if rmemMax < lim.udpFloor {
-			rmemMax = lim.udpFloor
-		}
-		if wmemMax < lim.udpFloor {
-			wmemMax = lim.udpFloor
-		}
-	}
+	rmemMax := lim.bufMax
+	wmemMax := lim.bufMax
+	tcpBufMax := lim.bufMax
+	notsentLowat := int64(131072) // 128 KiB: Cloudflare & NaiveProxy production sweet spot
 
 	switch st {
-	case StateLowLatency:
-		notsentLowat = 16384 // 16 KiB: minimize kernel transmit queue bufferbloat for small packets
-	case StateThroughput:
-		rmemMax = maxInt64(rmemMax, lim.highBuf)
-		wmemMax = maxInt64(wmemMax, lim.highBuf)
-		tcpBufMax = lim.highBuf
-		notsentLowat = 131072 // 128 KiB: keep high-BDP pipeline fed for large packets
 	case StateUDPBoost:
-		boosted := lim.udpFloor + int64(e.udpBoostLevel)*(4<<20)
+		boosted := lim.bufMax + int64(e.udpBoostLevel)*(4<<20)
 		if boosted > lim.udpCeiling {
 			boosted = lim.udpCeiling
 		}
 		rmemMax = maxInt64(rmemMax, boosted)
 		wmemMax = maxInt64(wmemMax, boosted)
-		rmemDef = maxInt64(rmemDef, 1048576)
-		wmemDef = maxInt64(wmemDef, 1048576)
-		notsentLowat = 32768
 	case StateMemGuard:
-		// Emergency contraction to protect sing-box from OOM killer.
+		// Emergency contraction to protect sing-box from OOM killer on tight RAM nodes.
 		rmemMax = 4 << 20
 		wmemMax = 4 << 20
 		tcpBufMax = 4 << 20
-		rmemDef = 131072
-		wmemDef = 131072
-		notsentLowat = 16384
+		notsentLowat = 65536 // 64 KiB: compact send queue without starving BBR
 	}
 
 	prof := map[string]string{
 		keyRmemMax:               strconv.FormatInt(rmemMax, 10),
 		keyWmemMax:               strconv.FormatInt(wmemMax, 10),
-		keyRmemDefault:           strconv.FormatInt(rmemDef, 10),
-		keyWmemDefault:           strconv.FormatInt(wmemDef, 10),
 		keyTCPRmem:               fmt.Sprintf("4096 131072 %d", tcpBufMax),
-		keyTCPWmem:               fmt.Sprintf("4096 65536 %d", tcpBufMax),
+		keyTCPWmem:               fmt.Sprintf("4096 16384 %d", tcpBufMax),
 		keyTCPNotsentLowat:       strconv.FormatInt(notsentLowat, 10),
 		keyTCPSlowStartAfterIdle: "0",
 		keyTCPMTUProbing:         "1", // PLPMTUD prevents blackhole stalls on PPPoE/4G/5G/IPv6 paths
-		keyTCPFastOpen:           "3", // Passive server-side support without forcing client TFO
 		keyTCPTWReuse:            "1",
 		keySomaxconn:             strconv.FormatInt(lim.somaxconn, 10),
 		keyNetdevMaxBacklog:      strconv.FormatInt(lim.backlog, 10),
@@ -846,34 +757,17 @@ func (e *Engine) buildProfileLocked(st State) map[string]string {
 func (e *Engine) applyProfileLocked(profile map[string]string) (map[string]string, error) {
 	changes := make(map[string]string)
 	var firstErr error
+	nextApplied := make(map[string]string, len(profile))
 
 	// Apply default_qdisc BEFORE tcp_congestion_control so BBR immediately gets fq pacing.
-	order := []string{
-		keyDefaultQdisc,
-		keyTCPCongestionControl,
-		keyRmemMax,
-		keyWmemMax,
-		keyRmemDefault,
-		keyWmemDefault,
-		keyTCPRmem,
-		keyTCPWmem,
-		keyTCPNotsentLowat,
-		keyTCPSlowStartAfterIdle,
-		keyTCPMTUProbing,
-		keyTCPFastOpen,
-		keyTCPTWReuse,
-		keySomaxconn,
-		keyNetdevMaxBacklog,
-	}
-
-	for _, k := range order {
+	for _, k := range managedSysctlKeys {
 		want, ok := profile[k]
 		if !ok {
 			continue
 		}
 		cur, err := e.backend.ReadSysctl(k)
 		if err == nil && normalizeSysctlVal(cur) == normalizeSysctlVal(want) {
-			e.lastApplied[k] = want
+			nextApplied[k] = want
 			continue
 		}
 		if err := e.backend.WriteSysctl(k, want); err != nil {
@@ -883,8 +777,9 @@ func (e *Engine) applyProfileLocked(profile map[string]string) (map[string]strin
 			continue
 		}
 		changes[k] = want
-		e.lastApplied[k] = want
+		nextApplied[k] = want
 	}
+	e.lastApplied = nextApplied
 	return changes, firstErr
 }
 
@@ -1067,6 +962,30 @@ func (e *Engine) loadBaselineLocked() (*baselineFile, error) {
 	return &bf, nil
 }
 
+// restoreLegacyKeysLocked reverts deprecated keys (tcp_fastopen, rmem_default, wmem_default)
+// back to their original OS values saved in autotune-baseline.json when upgrading from pre-v2.2.0.
+func (e *Engine) restoreLegacyKeysLocked() map[string]string {
+	restored := make(map[string]string)
+	bf, err := e.loadBaselineLocked()
+	if err != nil {
+		return restored
+	}
+	for _, k := range legacySysctlKeys {
+		origVal, ok := bf.Values[k]
+		if !ok || strings.TrimSpace(origVal) == "" {
+			continue
+		}
+		cur, err := e.backend.ReadSysctl(k)
+		if err == nil && normalizeSysctlVal(cur) == normalizeSysctlVal(origVal) {
+			continue
+		}
+		if err := e.backend.WriteSysctl(k, origVal); err == nil {
+			restored[k] = origVal
+		}
+	}
+	return restored
+}
+
 func (e *Engine) loadPersistedEnabled() {
 	p := e.statePath()
 	if p == "" {
@@ -1080,7 +999,11 @@ func (e *Engine) loadPersistedEnabled() {
 	if err := json.Unmarshal(raw, &ps); err == nil {
 		e.enabled = ps.Enabled
 		if ps.State != "" {
-			e.state = ps.State
+			if ps.State == StateLowLatency || ps.State == StateThroughput {
+				e.state = StateBalanced
+			} else {
+				e.state = ps.State
+			}
 		}
 		if ps.StateReason != "" {
 			e.stateReason = ps.StateReason

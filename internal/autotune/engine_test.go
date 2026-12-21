@@ -148,17 +148,39 @@ func TestBootstrapBBRAndRestoreBaseline(t *testing.T) {
 	if st.Current.CongestionControl != "bbr" || st.Current.DefaultQdisc != "fq" {
 		t.Fatalf("expected bbr+fq, got cc=%s qdisc=%s", st.Current.CongestionControl, st.Current.DefaultQdisc)
 	}
+	if st.Current.RmemMax != (16<<20) || st.Current.WmemMax != (16<<20) {
+		t.Fatalf("expected 16MiB rmem_max/wmem_max on 2g tier, got rmem=%d wmem=%d", st.Current.RmemMax, st.Current.WmemMax)
+	}
+	if st.Current.TCPRmem != "4096 131072 16777216" || st.Current.TCPWmem != "4096 16384 16777216" {
+		t.Fatalf("unexpected tcp_rmem/tcp_wmem: rmem=%q wmem=%q", st.Current.TCPRmem, st.Current.TCPWmem)
+	}
+	if st.Current.TCPNotsentLowat != 131072 {
+		t.Fatalf("expected tcp_notsent_lowat=131072, got %d", st.Current.TCPNotsentLowat)
+	}
 	if st.Current.TCPMTUProbing != 1 || st.Current.TCPSlowStartAfterIdle != 0 {
 		t.Fatalf("expected mtu_probing=1 and slow_start_after_idle=0, got %+v", st.Current)
 	}
+	// Deprecated / unsafe keys must never be modified on fresh nodes.
 	if st.Current.TCPECN != 2 {
 		t.Fatalf("tcp_ecn must never be touched, got %d", st.Current.TCPECN)
+	}
+	if st.Current.TCPFastOpen != 1 {
+		t.Fatalf("tcp_fastopen must not be modified, got %d", st.Current.TCPFastOpen)
+	}
+	if st.Current.RmemDefault != 212992 || st.Current.WmemDefault != 212992 {
+		t.Fatalf("rmem_default/wmem_default must not be inflated, got %d/%d", st.Current.RmemDefault, st.Current.WmemDefault)
 	}
 	if !st.BaselineSaved {
 		t.Fatalf("expected baseline snapshot to be saved")
 	}
-	if len(fb.persisted["/etc/sysctl.d/99-sbox-autotune.conf"]) == 0 {
+	persisted := fb.persisted["/etc/sysctl.d/99-sbox-autotune.conf"]
+	if len(persisted) == 0 {
 		t.Fatalf("expected sysctl.d persistence conf to be written")
+	}
+	for _, forbidden := range []string{keyTCPFastOpen, keyRmemDefault, keyWmemDefault, keyTCPECN} {
+		if _, exists := persisted[forbidden]; exists {
+			t.Fatalf("persisted sysctl.d conf must not contain %s", forbidden)
+		}
 	}
 
 	// Restore baseline should bring back original cubic/pfifo_fast and pause auto-tuning.
@@ -198,7 +220,7 @@ func TestReadOnlyContainerDegradesGracefully(t *testing.T) {
 	}
 }
 
-func TestClosedLoopPacketAdaptationAndDegradationRollback(t *testing.T) {
+func TestDeterministicBaselineNoFlappingAndGuardrailRollback(t *testing.T) {
 	dir := t.TempDir()
 	fb := newFakeBackend(2.0, "cubic bbr")
 	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
@@ -213,8 +235,8 @@ func TestClosedLoopPacketAdaptationAndDegradationRollback(t *testing.T) {
 	})
 	eng.Bootstrap()
 
-	// Step 1 & 2: Small-packet interactive traffic (avg 250B, 100 pkt/s) -> debounces 2 ticks -> low_latency.
-	for i := 0; i < 2; i++ {
+	// Small-packet interactive traffic and large-packet bulk traffic must NOT flap out of balanced.
+	for i := 0; i < 3; i++ {
 		now = now.Add(60 * time.Second)
 		fb.counters.TotalPackets += 6000
 		fb.counters.TotalBytes += 6000 * 250
@@ -222,39 +244,46 @@ func TestClosedLoopPacketAdaptationAndDegradationRollback(t *testing.T) {
 		fb.counters.TCPRetransSegs += 15 // 0.5% healthy retrans
 		eng.Step()
 	}
+	for i := 0; i < 3; i++ {
+		now = now.Add(60 * time.Second)
+		fb.counters.TotalPackets += 100000
+		fb.counters.TotalBytes += 100000 * 1400
+		fb.counters.TCPOutSegs += 50000
+		fb.counters.TCPRetransSegs += 250 // 0.5%
+		eng.Step()
+	}
 
 	st := eng.Status()
-	if st.State != StateLowLatency {
-		t.Fatalf("expected transition to low_latency for small packets, got %s", st.State)
+	if st.State != StateBalanced {
+		t.Fatalf("expected steady balanced state with zero packet-size flapping, got %s", st.State)
 	}
-	if st.Current.TCPNotsentLowat != 16384 {
-		t.Fatalf("expected tcp_notsent_lowat=16384 in low_latency, got %d", st.Current.TCPNotsentLowat)
+	if st.Current.TCPNotsentLowat != 131072 {
+		t.Fatalf("expected steady tcp_notsent_lowat=131072, got %d", st.Current.TCPNotsentLowat)
 	}
 
-	// Advance past cooldown, then simulate large-packet high-throughput traffic (avg 1300B, >1 MiB/s).
-	now = now.Add(6 * time.Minute)
-	fb.counters.TotalPackets += 300000
-	fb.counters.TotalBytes += 300000 * 1300
-	fb.counters.TCPOutSegs += 50000
-	fb.counters.TCPRetransSegs += 250 // 0.5%
-	eng.Step()
-
+	// Simulate external drift (e.g., another script flips CC back to cubic) -> self-healing restores bbr.
+	fb.mu.Lock()
+	fb.sysctls[keyTCPCongestionControl] = "cubic"
+	fb.mu.Unlock()
 	now = now.Add(60 * time.Second)
-	fb.counters.TotalPackets += 100000
-	fb.counters.TotalBytes += 100000 * 1300
-	fb.counters.TCPOutSegs += 50000
-	fb.counters.TCPRetransSegs += 250 // 0.5%
+	eng.Step()
+	if got := eng.Status().Current.CongestionControl; got != "bbr" {
+		t.Fatalf("expected baseline self-healing to restore bbr, got %s", got)
+	}
+
+	// Simulate real UDP receive-buffer drops -> triggers udp_boost (20 MiB on 2g tier).
+	now = now.Add(60 * time.Second)
+	fb.counters.UDPRcvbufErrors += 25
+	fb.counters.TCPOutSegs += 10000
+	fb.counters.TCPRetransSegs += 50 // 0.5% pre-switch retrans
 	eng.Step()
 
 	st = eng.Status()
-	if st.State != StateThroughput {
-		t.Fatalf("expected transition to throughput for large packets, got %s", st.State)
-	}
-	if st.Current.TCPNotsentLowat != 131072 {
-		t.Fatalf("expected tcp_notsent_lowat=131072 in throughput, got %d", st.Current.TCPNotsentLowat)
+	if st.State != StateUDPBoost || st.Current.RmemMax != (20<<20) {
+		t.Fatalf("expected udp_boost with 20MiB rmem_max, got state=%s rmem=%d", st.State, st.Current.RmemMax)
 	}
 
-	// Simulate post-switch degradation: TCP retransmission spikes from 0.5% to 8.0%!
+	// Simulate post-switch degradation: TCP retransmission spikes from 0.5% to 8.0% -> auto rollback.
 	now = now.Add(60 * time.Second)
 	fb.counters.TotalPackets += 50000
 	fb.counters.TotalBytes += 50000 * 1300
@@ -263,8 +292,11 @@ func TestClosedLoopPacketAdaptationAndDegradationRollback(t *testing.T) {
 	eng.Step()
 
 	st = eng.Status()
-	if st.State != StateLowLatency {
-		t.Fatalf("expected automatic rollback to low_latency after retransmission spike, got %s", st.State)
+	if st.State != StateBalanced {
+		t.Fatalf("expected automatic rollback to balanced after retransmission spike, got %s", st.State)
+	}
+	if st.Current.RmemMax != (16<<20) {
+		t.Fatalf("expected rmem_max restored to 16MiB baseline after rollback, got %d", st.Current.RmemMax)
 	}
 	if st.DegradeRollbackCount != 1 {
 		t.Fatalf("expected DegradeRollbackCount=1, got %d", st.DegradeRollbackCount)
@@ -288,20 +320,23 @@ func TestMemoryGuardHysteresisAndUDPBoost(t *testing.T) {
 	})
 	eng.Bootstrap()
 
-	// Notify Hysteria2 config -> should raise UDP buffers automatically.
+	// 1G tier already ships with 16 MiB BDP ceiling (covers Hysteria2/quic-go out of the box).
 	eng.NotifyConfigChanged([]byte(`{"inbounds":[{"type":"hysteria2"}]}`))
 	st := eng.Status()
-	if !st.HasUDPWorkload || st.Current.RmemMax < (12<<20) {
-		t.Fatalf("expected HasUDPWorkload=true and rmem_max>=12MiB for 1G tier, got udp=%v rmem=%d", st.HasUDPWorkload, st.Current.RmemMax)
+	if !st.HasUDPWorkload || st.Current.RmemMax != (16<<20) {
+		t.Fatalf("expected HasUDPWorkload=true and 16MiB rmem_max for 1G tier, got udp=%v rmem=%d", st.HasUDPWorkload, st.Current.RmemMax)
 	}
 
-	// Simulate UDP RcvbufErrors spike -> should trigger udp_boost.
+	// Simulate UDP RcvbufErrors spike -> should trigger udp_boost (+4 MiB -> 20 MiB) without touching rmem_default.
 	now = now.Add(60 * time.Second)
 	fb.counters.UDPRcvbufErrors += 25
 	eng.Step()
 	st = eng.Status()
-	if st.State != StateUDPBoost || st.Current.RmemMax != (16<<20) {
-		t.Fatalf("expected udp_boost and 16MiB rmem_max, got state=%s rmem=%d", st.State, st.Current.RmemMax)
+	if st.State != StateUDPBoost || st.Current.RmemMax != (20<<20) {
+		t.Fatalf("expected udp_boost and 20MiB rmem_max, got state=%s rmem=%d", st.State, st.Current.RmemMax)
+	}
+	if st.Current.RmemDefault != 212992 {
+		t.Fatalf("udp_boost must not inflate rmem_default, got %d", st.Current.RmemDefault)
 	}
 
 	// Drop available memory to 10% -> must immediately trigger mem_guard (ignoring cooldown).
@@ -309,8 +344,9 @@ func TestMemoryGuardHysteresisAndUDPBoost(t *testing.T) {
 	fb.counters.MemAvailBytes = uint64(float64(fb.counters.MemTotalBytes) * 0.10)
 	eng.Step()
 	st = eng.Status()
-	if st.State != StateMemGuard || st.Current.RmemMax != (4<<20) {
-		t.Fatalf("expected immediate mem_guard contraction to 4MiB, got state=%s rmem=%d", st.State, st.Current.RmemMax)
+	if st.State != StateMemGuard || st.Current.RmemMax != (4<<20) || st.Current.TCPNotsentLowat != 65536 {
+		t.Fatalf("expected immediate mem_guard contraction to 4MiB/64KiB, got state=%s rmem=%d lowat=%d",
+			st.State, st.Current.RmemMax, st.Current.TCPNotsentLowat)
 	}
 
 	// Recover memory to 20% (< 25% hysteresis threshold) -> must stay in mem_guard.
@@ -321,12 +357,73 @@ func TestMemoryGuardHysteresisAndUDPBoost(t *testing.T) {
 		t.Fatalf("expected hysteresis to keep mem_guard at 20%% available memory")
 	}
 
-	// Recover memory to 35% (>= 25%) -> should return to balanced.
+	// Recover memory to 35% (>= 25%) -> should return to balanced (16 MiB / 128 KiB).
 	now = now.Add(60 * time.Second)
 	fb.counters.MemAvailBytes = uint64(float64(fb.counters.MemTotalBytes) * 0.35)
 	eng.Step()
-	if eng.Status().State != StateBalanced {
-		t.Fatalf("expected recovery to balanced at 35%% available memory, got %s", eng.Status().State)
+	st = eng.Status()
+	if st.State != StateBalanced || st.Current.RmemMax != (16<<20) || st.Current.TCPNotsentLowat != 131072 {
+		t.Fatalf("expected recovery to balanced (16MiB/128KiB) at 35%% available memory, got state=%s rmem=%d lowat=%d",
+			st.State, st.Current.RmemMax, st.Current.TCPNotsentLowat)
+	}
+}
+
+func TestUpgradeFromLegacyCleansUpDeprecatedKeysAndState(t *testing.T) {
+	dir := t.TempDir()
+	fb := newFakeBackend(1.0, "cubic bbr")
+	// Simulate host currently holding pre-v2.2.0 legacy sysctls.
+	fb.sysctls[keyTCPFastOpen] = "3"
+	fb.sysctls[keyRmemDefault] = "524288"
+	fb.sysctls[keyWmemDefault] = "524288"
+	fb.sysctls[keyTCPNotsentLowat] = "16384"
+
+	// Pre-seed pre-v2.2.0 baseline & state files.
+	baselineJSON := `{
+  "saved_at": "2026-12-20T00:00:00Z",
+  "values": {
+    "net.core.default_qdisc": "pfifo_fast",
+    "net.ipv4.tcp_congestion_control": "cubic",
+    "net.core.rmem_default": "212992",
+    "net.core.wmem_default": "212992",
+    "net.ipv4.tcp_fastopen": "1"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(dir, "autotune-baseline.json"), []byte(baselineJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateJSON := `{"enabled":true,"state":"low_latency","state_reason":"legacy"}`
+	if err := os.WriteFile(filepath.Join(dir, "autotune-state.json"), []byte(stateJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	eng := NewEngine(Options{
+		DataDir:         dir,
+		Backend:         fb,
+		PersistConfPath: "/etc/sysctl.d/99-sbox-autotune.conf",
+		Now:             func() time.Time { return now },
+	})
+	eng.Bootstrap()
+
+	st := eng.Status()
+	if st.State != StateBalanced {
+		t.Fatalf("expected legacy low_latency state normalized to balanced, got %s", st.State)
+	}
+	if st.Current.TCPFastOpen != 1 {
+		t.Fatalf("expected legacy tcp_fastopen restored to 1, got %d", st.Current.TCPFastOpen)
+	}
+	if st.Current.RmemDefault != 212992 || st.Current.WmemDefault != 212992 {
+		t.Fatalf("expected legacy rmem_default/wmem_default restored to 212992, got %d/%d",
+			st.Current.RmemDefault, st.Current.WmemDefault)
+	}
+	if st.Current.TCPNotsentLowat != 131072 {
+		t.Fatalf("expected tcp_notsent_lowat upgraded to 131072, got %d", st.Current.TCPNotsentLowat)
+	}
+	persisted := fb.persisted["/etc/sysctl.d/99-sbox-autotune.conf"]
+	for _, legacy := range []string{keyTCPFastOpen, keyRmemDefault, keyWmemDefault} {
+		if _, exists := persisted[legacy]; exists {
+			t.Fatalf("upgraded sysctl.d conf must purge legacy key %s", legacy)
+		}
 	}
 }
 

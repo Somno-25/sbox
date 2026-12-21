@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Gauge,
   Pause,
   Play,
@@ -12,6 +14,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
+import { copyToClipboard } from "@/lib/clipboard";
 import { formatBytes, formatSpeed } from "@/lib/format";
 import { useToast } from "@/components/ui/Toast";
 import { Badge, Button, Panel, StatusDot } from "@/components/ui/primitives";
@@ -20,7 +23,11 @@ import type { AutoTuneState, AutoTuneStatus } from "@/types/api";
 interface AutoTuneCardProps {
   nodeId: number;
   offline: boolean;
+  isLocal?: boolean;
 }
+
+const INSTALL_SCRIPT_URL =
+  "https://raw.githubusercontent.com/Somno-25/sbox/main/deploy/install.sh";
 
 const STATE_META: Record<
   AutoTuneState,
@@ -42,13 +49,14 @@ function formatTimeShort(ts: string): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-export function AutoTuneCard({ nodeId, offline }: AutoTuneCardProps) {
+export function AutoTuneCard({ nodeId, offline, isLocal = true }: AutoTuneCardProps) {
   const toast = useToast();
   const [status, setStatus] = useState<AutoTuneStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<"toggle" | "restore" | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
   const reqSeqRef = useRef(0);
 
   const fetchStatus = useCallback(
@@ -116,6 +124,22 @@ export function AutoTuneCard({ nodeId, offline }: AutoTuneCardProps) {
   const qdisc = status?.current.default_qdisc || "-";
   const isBBR = cc.toLowerCase().startsWith("bbr");
   const events = status?.recent_events ? [...status.recent_events].reverse() : [];
+  const unlockCmd = isLocal
+    ? `curl -fsSL ${INSTALL_SCRIPT_URL} | sudo bash -s -- upgrade`
+    : `curl -fsSL ${INSTALL_SCRIPT_URL} | sudo bash -s -- upgrade --service-name sbox-agent`;
+  const showUnlockHint =
+    status?.capability === "readonly" &&
+    Boolean(status.capability_reason?.toLowerCase().includes("permission denied") ||
+      status.capability_reason?.toLowerCase().includes("read-only"));
+
+  const handleCopyUnlockCmd = async () => {
+    const ok = await copyToClipboard(unlockCmd);
+    if (ok) {
+      setCopiedCmd(true);
+      toast.info("已复制一键升级授权命令");
+      window.setTimeout(() => setCopiedCmd(false), 1600);
+    }
+  };
 
   return (
     <Panel
@@ -202,8 +226,27 @@ export function AutoTuneCard({ nodeId, offline }: AutoTuneCardProps) {
       ) : (
         <div className="space-y-3">
           {status.capability !== "full" && status.capability_reason && (
-            <div className="rounded-md border border-hairline bg-recessed px-3 py-2 text-xs text-ink-secondary">
-              {status.capability_reason}
+            <div className="space-y-2 rounded-md border border-hairline bg-recessed px-3 py-2 text-xs text-ink-secondary">
+              <div>{status.capability_reason}</div>
+              {showUnlockHint && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline/70 pt-2">
+                  <code className="break-all font-mono text-[11px] text-ink">
+                    {unlockCmd}
+                  </code>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void handleCopyUnlockCmd()}
+                  >
+                    {copiedCmd ? (
+                      <Check className="h-3 w-3 text-ok" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    复制放权升级命令
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
@@ -270,7 +313,9 @@ export function AutoTuneCard({ nodeId, offline }: AutoTuneCardProps) {
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
             <span className="truncate">
-              {status.state_reason || "闭环自动监控中，无需人工干预"}
+              {status.capability !== "full" && status.state_reason === status.capability_reason
+                ? "当前以只读方式实时采集内核与流量指标"
+                : status.state_reason || "闭环自动监控中，无需人工干预"}
             </span>
             {events.length > 0 && (
               <button

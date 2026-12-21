@@ -195,7 +195,11 @@ export function CoreLogsPage({ live, route, onNavigate }: CoreLogsPageProps) {
             </div>
           </div>
 
-          <AutoTuneCard nodeId={activeNodeId} offline={nodeOffline} />
+          <AutoTuneCard
+            nodeId={activeNodeId}
+            offline={nodeOffline}
+            isLocal={activeNode?.is_local !== false}
+          />
 
           <TrafficHistoryPanel mode="node" />
         </div>

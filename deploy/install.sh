@@ -809,6 +809,87 @@ ensure_unit_readwrite_bin_dir() {
   log_info "Updated ReadWritePaths in ${SERVICE_PATH} to include ${bin_dir} for in-place self-upgrade."
 }
 
+# Migrate an existing agent/panel systemd unit so built-in zero-touch autotune can
+# write only to /proc/sys/net and /etc/sysctl.d while keeping other kernel paths read-only.
+ensure_unit_autotune_permissions() {
+  [ -f "$SERVICE_PATH" ] || return 0
+
+  local tmp_unit changed=0
+  tmp_unit="${TMP_DIR}/$(basename "$SERVICE_PATH").autotune"
+  cp "$SERVICE_PATH" "$tmp_unit"
+
+  if grep -Eq '^[[:space:]]*CapabilityBoundingSet[[:space:]]*=' "$tmp_unit" && \
+     ! grep -Eq '^[[:space:]]*CapabilityBoundingSet[[:space:]]*=.*CAP_NET_ADMIN' "$tmp_unit"; then
+    awk '
+      /^[[:space:]]*CapabilityBoundingSet[[:space:]]*=/ {
+        sub(/[[:space:]]*$/, "", $0)
+        print $0 " CAP_NET_ADMIN"
+        next
+      }
+      { print }
+    ' "$tmp_unit" > "${tmp_unit}.next" && mv -f "${tmp_unit}.next" "$tmp_unit"
+    changed=1
+  fi
+
+  if grep -Eq '^[[:space:]]*AmbientCapabilities[[:space:]]*=' "$tmp_unit" && \
+     ! grep -Eq '^[[:space:]]*AmbientCapabilities[[:space:]]*=.*CAP_NET_ADMIN' "$tmp_unit"; then
+    awk '
+      /^[[:space:]]*AmbientCapabilities[[:space:]]*=/ {
+        sub(/[[:space:]]*$/, "", $0)
+        print $0 " CAP_NET_ADMIN"
+        next
+      }
+      { print }
+    ' "$tmp_unit" > "${tmp_unit}.next" && mv -f "${tmp_unit}.next" "$tmp_unit"
+    changed=1
+  fi
+
+  if grep -Eq '^[[:space:]]*ProtectKernelTunables[[:space:]]*=[[:space:]]*true([[:space:]]|$)' "$tmp_unit"; then
+    sed -i 's/^[[:space:]]*ProtectKernelTunables[[:space:]]*=[[:space:]]*true/ProtectKernelTunables=false/' "$tmp_unit"
+    changed=1
+  fi
+
+  if ! grep -Eq '^[[:space:]]*ReadOnlyPaths[[:space:]]*=' "$tmp_unit" && \
+     grep -Eq '^[[:space:]]*ProtectKernelTunables[[:space:]]*=' "$tmp_unit"; then
+    awk '
+      !done && /^[[:space:]]*ProtectKernelTunables[[:space:]]*=/ {
+        print
+        print "ReadOnlyPaths=-/proc/sys/kernel -/proc/sys/vm -/proc/sys/fs"
+        done = 1
+        next
+      }
+      { print }
+    ' "$tmp_unit" > "${tmp_unit}.next" && mv -f "${tmp_unit}.next" "$tmp_unit"
+    changed=1
+  fi
+
+  if grep -Eq '^[[:space:]]*ReadWritePaths[[:space:]]*=' "$tmp_unit"; then
+    local add_rw=""
+    grep -Eq '^[[:space:]]*ReadWritePaths[[:space:]]*=.*(/proc/sys/net)' "$tmp_unit" || add_rw="${add_rw} -/proc/sys/net"
+    grep -Eq '^[[:space:]]*ReadWritePaths[[:space:]]*=.*(/etc/sysctl\.d)' "$tmp_unit" || add_rw="${add_rw} -/etc/sysctl.d"
+    if [ -n "$add_rw" ]; then
+      awk -v add="$add_rw" '
+        !done && /^[[:space:]]*ReadWritePaths[[:space:]]*=/ {
+          sub(/[[:space:]]*$/, "", $0)
+          print $0 add
+          done = 1
+          next
+        }
+        { print }
+      ' "$tmp_unit" > "${tmp_unit}.next" && mv -f "${tmp_unit}.next" "$tmp_unit"
+      changed=1
+    fi
+  fi
+
+  if [ "$changed" -eq 1 ]; then
+    chmod 0644 "$tmp_unit"
+    mv -f "$tmp_unit" "$SERVICE_PATH"
+    log_info "Updated ${SERVICE_PATH} with scoped /proc/sys/net & CAP_NET_ADMIN permissions for autonomous tuning."
+  else
+    rm -f "$tmp_unit"
+  fi
+}
+
 # Best-effort load BBR & fq kernel modules during install/upgrade so the built-in
 # autotune engine can immediately enable BBR without weakening ProtectKernelModules=true.
 ensure_kernel_net_modules() {
@@ -1073,6 +1154,7 @@ do_install_or_upgrade() {
       ;;
     agent-keep)
       ensure_unit_readwrite_bin_dir
+      ensure_unit_autotune_permissions
       ;;
   esac
   systemctl daemon-reload

@@ -688,6 +688,28 @@ func CompareSemver(a, b string) int {
 	return strings.Compare(va.prerelease, vb.prerelease)
 }
 
+// ShouldAutoUpgradeAgent reports whether a connected Agent running agentVersion
+// should automatically self-upgrade to match masterVersion. Non-release / dev
+// Master versions (such as "dev" or default "0.1.0") never trigger auto-upgrades.
+func ShouldAutoUpgradeAgent(masterVersion, agentVersion string) (string, bool) {
+	mv, okM := parseSemver(masterVersion)
+	if !okM {
+		return "", false
+	}
+	if mv.major == 0 && mv.minor <= 1 && mv.patch == 0 {
+		return "", false
+	}
+	av := strings.TrimSpace(agentVersion)
+	if av == "" {
+		return "", false
+	}
+	if CompareSemver(av, masterVersion) >= 0 {
+		return "", false
+	}
+	norm := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(masterVersion), "v"), "V")
+	return "v" + norm, true
+}
+
 type semver struct {
 	major      int
 	minor      int

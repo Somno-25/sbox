@@ -60,11 +60,28 @@ func (s *Server) handlePanelVersion(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+const panelUpdateCheckCacheTTL = 10 * time.Minute
+
 func (s *Server) handlePanelUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	proxyURL := strings.TrimSpace(r.URL.Query().Get("proxy_url"))
 	if proxyURL == "" {
 		proxyURL, _ = s.store.GetSettingDefault(ctx, model.SettingGithubProxy, "")
+	}
+	forceRefresh := strings.EqualFold(r.URL.Query().Get("refresh"), "true") || r.URL.Query().Get("refresh") == "1"
+	cacheKey := s.panelUpgradeRepo() + "|" + proxyURL + "|" + s.panelVersion + "|" + s.selfUpgradeAPIBase
+
+	if !forceRefresh {
+		s.updateCheckMu.Lock()
+		if s.updateCheckCache != nil &&
+			s.updateCheckCache.key == cacheKey &&
+			time.Since(s.updateCheckCache.fetchedAt) < panelUpdateCheckCacheTTL {
+			cached := s.updateCheckCache.result
+			s.updateCheckMu.Unlock()
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
+		s.updateCheckMu.Unlock()
 	}
 
 	checkCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -75,6 +92,17 @@ func (s *Server) handlePanelUpdateCheck(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadGateway, "check panel update failed: "+err.Error())
 		return
 	}
+
+	if res != nil {
+		s.updateCheckMu.Lock()
+		s.updateCheckCache = &cachedUpdateCheck{
+			key:       cacheKey,
+			result:    *res,
+			fetchedAt: time.Now(),
+		}
+		s.updateCheckMu.Unlock()
+	}
+
 	writeJSON(w, http.StatusOK, res)
 }
 

@@ -37,7 +37,13 @@ const (
 )
 
 type persistedState struct {
-	Enabled bool `json:"enabled"`
+	Enabled              bool              `json:"enabled"`
+	State                State             `json:"state,omitempty"`
+	StateReason          string            `json:"state_reason,omitempty"`
+	DegradeRollbackCount int               `json:"degrade_rollback_count,omitempty"`
+	UDPBoostLevel        int               `json:"udp_boost_level,omitempty"`
+	RecentEvents         []AdjustmentEvent `json:"recent_events,omitempty"`
+	UpdatedAt            time.Time         `json:"updated_at,omitempty"`
 }
 
 type baselineFile struct {
@@ -282,6 +288,16 @@ func (e *Engine) Bootstrap() {
 		e.logf("info", "autotune bootstrap applied %d sysctl parameters (state=%s, tier=%s, cc=%s, qdisc=%s)",
 			len(changes), targetState, e.memoryTier, e.current.CongestionControl, e.current.DefaultQdisc)
 	} else {
+		if len(e.recentEvents) == 0 {
+			e.recordEventLocked(AdjustmentEvent{
+				Timestamp: now,
+				FromState: targetState,
+				ToState:   targetState,
+				Reason:    fmt.Sprintf("已验证最优内核基线生效中（%s / %s，内存档位 %s）", e.current.CongestionControl, e.current.DefaultQdisc, e.memoryTier),
+			})
+		} else {
+			e.savePersistedEnabledLocked()
+		}
 		e.logf("info", "autotune bootstrap verified optimal baseline (tier=%s, cc=%s, qdisc=%s)",
 			e.memoryTier, e.current.CongestionControl, e.current.DefaultQdisc)
 	}
@@ -1063,6 +1079,28 @@ func (e *Engine) loadPersistedEnabled() {
 	var ps persistedState
 	if err := json.Unmarshal(raw, &ps); err == nil {
 		e.enabled = ps.Enabled
+		if ps.State != "" {
+			e.state = ps.State
+		}
+		if ps.StateReason != "" {
+			e.stateReason = ps.StateReason
+		}
+		if ps.DegradeRollbackCount > 0 {
+			e.degradeRollbackCount = ps.DegradeRollbackCount
+		}
+		if ps.UDPBoostLevel > 0 {
+			e.udpBoostLevel = ps.UDPBoostLevel
+		}
+		if len(ps.RecentEvents) > 0 {
+			events := ps.RecentEvents
+			if len(events) > maxRecentEvents {
+				events = events[len(events)-maxRecentEvents:]
+			}
+			e.recentEvents = append(e.recentEvents[:0], events...)
+		}
+		if !ps.UpdatedAt.IsZero() {
+			e.updatedAt = ps.UpdatedAt
+		}
 	}
 }
 
@@ -1071,7 +1109,18 @@ func (e *Engine) savePersistedEnabledLocked() {
 	if p == "" {
 		return
 	}
-	raw, err := json.MarshalIndent(persistedState{Enabled: e.enabled}, "", "  ")
+	eventsCopy := make([]AdjustmentEvent, len(e.recentEvents))
+	copy(eventsCopy, e.recentEvents)
+	ps := persistedState{
+		Enabled:              e.enabled,
+		State:                e.state,
+		StateReason:          e.stateReason,
+		DegradeRollbackCount: e.degradeRollbackCount,
+		UDPBoostLevel:        e.udpBoostLevel,
+		RecentEvents:         eventsCopy,
+		UpdatedAt:            e.updatedAt,
+	}
+	raw, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return
 	}
@@ -1098,6 +1147,7 @@ func (e *Engine) recordEventLocked(ev AdjustmentEvent) {
 	} else {
 		e.recentEvents = append(e.recentEvents, ev)
 	}
+	e.savePersistedEnabledLocked()
 }
 
 func (e *Engine) logf(level, format string, args ...any) {

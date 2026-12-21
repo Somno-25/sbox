@@ -142,19 +142,22 @@ export function AppShell({ route, onNavigate, children }: AppShellProps) {
   useEffect(() => {
     if (updateCheck) return;
     let cancelled = false;
-    api
-      .checkPanelUpdate()
-      .then((res) => {
-        if (!cancelled) {
-          setUpdateCheck(res);
-          writeCachedUpdateCheck(res);
-        }
-      })
-      .catch(() => {
-        // Silent background update check
-      });
+    const timer = window.setTimeout(() => {
+      api
+        .checkPanelUpdate()
+        .then((res) => {
+          if (!cancelled) {
+            setUpdateCheck(res);
+            writeCachedUpdateCheck(res);
+          }
+        })
+        .catch(() => {
+          // Silent background update check
+        });
+    }, 1500);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [updateCheck]);
 

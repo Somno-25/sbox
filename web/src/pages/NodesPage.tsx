@@ -82,39 +82,45 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
   useEffect(() => {
     if (panelUpdate) return;
     let cancelled = false;
-    api
-      .checkPanelUpdate()
-      .then((res) => {
-        if (!cancelled) {
-          setPanelUpdate(res);
-          writeCachedUpdateCheck(res);
-        }
-      })
-      .catch(() => {
-        // Silent background check
-      });
+    const timer = window.setTimeout(() => {
+      api
+        .checkPanelUpdate()
+        .then((res) => {
+          if (!cancelled) {
+            setPanelUpdate(res);
+            writeCachedUpdateCheck(res);
+          }
+        })
+        .catch(() => {
+          // Silent background check
+        });
+    }, 1500);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [panelUpdate]);
 
   useEffect(() => {
     if (latestCoreTag) return;
     let cancelled = false;
-    api
-      .listReleases(false, 1)
-      .then((res) => {
-        const tag = res.releases?.[0]?.tag_name?.trim();
-        if (!cancelled && tag) {
-          setLatestCoreTag(tag);
-          writeCachedCoreLatest(tag);
-        }
-      })
-      .catch(() => {
-        // Silent background check
-      });
+    const timer = window.setTimeout(() => {
+      api
+        .listReleases(false, 1)
+        .then((res) => {
+          const tag = res.releases?.[0]?.tag_name?.trim();
+          if (!cancelled && tag) {
+            setLatestCoreTag(tag);
+            writeCachedCoreLatest(tag);
+          }
+        })
+        .catch(() => {
+          // Silent background check
+        });
+    }, 1800);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [latestCoreTag]);
 

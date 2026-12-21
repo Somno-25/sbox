@@ -183,15 +183,27 @@ export function CoreLogsPage({ live, route, onNavigate }: CoreLogsPageProps) {
 
             <div className="border-hairline p-4 sm:border-l sm:border-t lg:border-l-0 lg:border-t-0">
               <div className="flex items-center justify-between text-xs text-ink-secondary">
-                <span>本次会话总流量</span>
+                <span>节点累计流量</span>
                 <Activity className="h-3.5 w-3.5 text-ink-muted" />
               </div>
-              <div className="mt-2 font-mono text-xl font-semibold text-ink tabular-nums">
-                {formatBytes((metrics?.total_upload ?? 0) + (metrics?.total_download ?? 0))}
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-ink-muted tabular-nums">
-                ↑ {formatBytes(metrics?.total_upload)} / ↓ {formatBytes(metrics?.total_download)}
-              </div>
+              {(() => {
+                const persistedUp = live.node?.total_upload ?? activeNode?.total_upload ?? 0;
+                const persistedDown = live.node?.total_download ?? activeNode?.total_download ?? 0;
+                const sessionUp = metrics?.total_upload ?? 0;
+                const sessionDown = metrics?.total_download ?? 0;
+                const displayUp = Math.max(persistedUp, sessionUp);
+                const displayDown = Math.max(persistedDown, sessionDown);
+                return (
+                  <>
+                    <div className="mt-2 font-mono text-xl font-semibold text-ink tabular-nums">
+                      {formatBytes(displayUp + displayDown)}
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-ink-muted tabular-nums">
+                      ↑ {formatBytes(displayUp)} / ↓ {formatBytes(displayDown)}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
 

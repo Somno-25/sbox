@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -11,7 +11,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useNode } from "@/contexts/NodeContext";
 import { useToast } from "@/components/ui/Toast";
@@ -99,20 +99,34 @@ export function WarpOutboundsTab({
   const [rawJson, setRawJson] = useState('{\n  "type": "socks",\n  "server": "127.0.0.1",\n  "server_port": 1080\n}');
   const [saving, setSaving] = useState(false);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const loadOutbounds = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadAbortRef.current = ctrl;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const res = await api.listOutbounds(activeNodeId);
+      const res = await api.listOutbounds(activeNodeId, ctrl.signal);
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted) return;
       setOutbounds(Array.isArray(res.outbounds) ? res.outbounds : []);
     } catch (err) {
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
       toast.error("加载自定义出站失败", err instanceof ApiError ? err.message : undefined);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !ctrl.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [activeNodeId, toast]);
 
   useEffect(() => {
     void loadOutbounds();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadOutbounds]);
 
   const warpEndpoints = useMemo(

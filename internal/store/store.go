@@ -36,9 +36,10 @@ type TrafficDeltaInput struct {
 
 // Store wraps the SQLite database connection and provides domain CRUD operations.
 type Store struct {
-	mu   sync.RWMutex
-	db   *sql.DB
-	path string
+	mu      sync.RWMutex
+	writeMu sync.Mutex
+	db      *sql.DB
+	path    string
 }
 
 func openSQLiteDB(dbPath string) (*sql.DB, error) {
@@ -58,9 +59,15 @@ func openSQLiteDB(dbPath string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
 
-	// Serialize writes through a single pooled connection to avoid SQLITE_BUSY under concurrent goroutines.
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	// File-backed WAL databases support concurrent readers while writes serialize via busy_timeout + writeMu.
+	// In-memory databases must keep a single connection so all queries share the same in-memory instance.
+	if dbPath == ":memory:" {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+	} else {
+		db.SetMaxOpenConns(8)
+		db.SetMaxIdleConns(4)
+	}
 	db.SetConnMaxLifetime(0)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1123,6 +1130,8 @@ func (s *Store) RecordTrafficDeltas(ctx context.Context, nodeID int64, now time.
 	if s.db == nil {
 		return ErrDBClosed
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if nodeID <= 0 {
 		nodeID = 1
 	}
@@ -1204,6 +1213,43 @@ func (s *Store) RecordTrafficDeltas(ctx context.Context, nodeID int64, now time.
 	}
 
 	return tx.Commit()
+}
+
+// TrafficTotalsByNode returns cumulative persisted [upload, download] bytes per node_id.
+func (s *Store) TrafficTotalsByNode(ctx context.Context) (map[int64][2]int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, ErrDBClosed
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT
+			n.id,
+			MAX(
+				COALESCE((SELECT SUM(ts.upload_bytes) FROM traffic_stats ts WHERE ts.node_id = n.id AND ts.granularity = 'day'), 0),
+				COALESCE((SELECT SUM(ib.upload_bytes) FROM inbounds ib WHERE ib.node_id = n.id), 0)
+			) AS up_bytes,
+			MAX(
+				COALESCE((SELECT SUM(ts.download_bytes) FROM traffic_stats ts WHERE ts.node_id = n.id AND ts.granularity = 'day'), 0),
+				COALESCE((SELECT SUM(ib.download_bytes) FROM inbounds ib WHERE ib.node_id = n.id), 0)
+			) AS down_bytes
+		FROM nodes n
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	res := make(map[int64][2]int64)
+	for rows.Next() {
+		var id, up, down int64
+		if err := rows.Scan(&id, &up, &down); err != nil {
+			return nil, err
+		}
+		res[id] = [2]int64{up, down}
+	}
+	return res, rows.Err()
 }
 
 func (s *Store) ListTrafficStats(ctx context.Context, granularity string, since time.Time, limit int) ([]model.TrafficStat, error) {
@@ -1375,17 +1421,17 @@ func (s *Store) GetTrafficStats(ctx context.Context, rangeKey string, nodeID, me
 	}
 	_ = iRows.Close()
 
-	// By node breakdown (aggregates daily traffic_stats or inbound cumulative totals per node)
+	// By node breakdown scoped to the selected range (24h hourly / 7d & 30d daily).
 	nQuery := `
 		SELECT
 			n.id,
 			n.name,
 			n.is_local,
-			COALESCE((SELECT SUM(ts.upload_bytes) FROM traffic_stats ts WHERE ts.node_id = n.id AND ts.granularity = 'day'), 0) AS up_bytes,
-			COALESCE((SELECT SUM(ts.download_bytes) FROM traffic_stats ts WHERE ts.node_id = n.id AND ts.granularity = 'day'), 0) AS down_bytes
+			COALESCE((SELECT SUM(ts.upload_bytes) FROM traffic_stats ts WHERE ts.node_id = n.id AND ts.granularity = ? AND ts.bucket_time >= ?), 0) AS up_bytes,
+			COALESCE((SELECT SUM(ts.download_bytes) FROM traffic_stats ts WHERE ts.node_id = n.id AND ts.granularity = ? AND ts.bucket_time >= ?), 0) AS down_bytes
 		FROM nodes n
 	`
-	var nArgs []any
+	nArgs := []any{granularity, since, granularity, since}
 	if nodeID > 0 {
 		nQuery += ` WHERE n.id = ?`
 		nArgs = append(nArgs, nodeID)
@@ -1412,6 +1458,8 @@ func (s *Store) GetTrafficStats(ctx context.Context, rangeKey string, nodeID, me
 
 // ResetTraffic resets cumulative and bucketed traffic counters for all, a member, an inbound, or a node.
 func (s *Store) ResetTraffic(ctx context.Context, scope string, id int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

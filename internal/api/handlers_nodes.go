@@ -125,19 +125,28 @@ func (s *Server) computeClusterSummary(ctx context.Context) model.ClusterSummary
 	if err != nil {
 		return model.ClusterSummary{}
 	}
+	return s.computeClusterSummaryFromHub(len(nodes))
+}
+
+// computeClusterSummaryFromHub aggregates live throughput and online counts strictly in memory
+// without hitting SQLite on every 1-second SSE tick.
+func (s *Server) computeClusterSummaryFromHub(totalNodes int) model.ClusterSummary {
 	summary := model.ClusterSummary{
-		TotalNodes: len(nodes),
+		TotalNodes: totalNodes,
 	}
-	for _, n := range nodes {
-		if s.hub == nil {
-			continue
-		}
-		if rt, ok := s.hub.RuntimeState(n.ID); ok && rt.Online {
+	if s.hub == nil {
+		return summary
+	}
+	for _, id := range s.hub.OnlineNodeIDs() {
+		if rt, ok := s.hub.RuntimeState(id); ok && rt.Online {
 			summary.OnlineNodes++
 			summary.TotalUpSpeed += rt.Metrics.UpSpeed
 			summary.TotalDownSpeed += rt.Metrics.DownSpeed
 			summary.TotalConnections += rt.Metrics.ActiveConnections
 		}
+	}
+	if summary.TotalNodes < summary.OnlineNodes {
+		summary.TotalNodes = summary.OnlineNodes
 	}
 	return summary
 }
@@ -177,9 +186,15 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	counts, _ := s.store.InboundCountsByNode(ctx)
+	trafficTotals, _ := s.store.TrafficTotalsByNode(ctx)
 	views := make([]model.NodeView, 0, len(nodes))
 	for _, n := range nodes {
-		views = append(views, s.buildNodeView(n, counts[n.ID]))
+		v := s.buildNodeView(n, counts[n.ID])
+		if tot, ok := trafficTotals[n.ID]; ok {
+			v.TotalUpload = tot[0]
+			v.TotalDownload = tot[1]
+		}
+		views = append(views, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"nodes": views,

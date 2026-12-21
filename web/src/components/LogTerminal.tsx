@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, Pause, Play, Search, Trash2 } from "lucide-react";
 import { api, buildSSEUrl } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -37,7 +37,10 @@ interface LogTerminalProps {
   offline?: boolean;
 }
 
-export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
+export const LogTerminal = React.memo(function LogTerminal({
+  nodeId,
+  offline = false,
+}: LogTerminalProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [connected, setConnected] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -52,15 +55,16 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
 
   useEffect(() => {
     let active = true;
+    const ctrl = new AbortController();
     setLogs([]);
     setConnected(false);
 
     if (offline) return;
 
     api
-      .getRecentLogs(200, nodeId)
+      .getRecentLogs(200, nodeId, ctrl.signal)
       .then((res) => {
-        if (active && Array.isArray(res.logs)) {
+        if (active && !ctrl.signal.aborted && Array.isArray(res.logs)) {
           setLogs(res.logs.slice(-MAX_LOG_LINES));
         }
       })
@@ -83,12 +87,13 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
       const es = new EventSource(buildSSEUrl("/logs/stream", nodeId));
       source = es;
       es.onopen = () => {
+        if (!active) return;
         retryDelay = 2500;
         setConnected(true);
       };
 
       const handleLog = (ev: MessageEvent) => {
-        if (pausedRef.current) return;
+        if (!active || pausedRef.current) return;
         try {
           const entry = JSON.parse(ev.data) as LogEntry;
           setLogs((prev) => [...prev.slice(-(MAX_LOG_LINES - 1)), entry]);
@@ -101,6 +106,7 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
       es.onmessage = handleLog;
 
       es.onerror = () => {
+        if (!active) return;
         setConnected(false);
         es.close();
         if (source === es) {
@@ -116,6 +122,7 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
 
     const handleBeforeUnload = () => {
       active = false;
+      ctrl.abort();
       closeSource();
     };
     window.addEventListener("beforeunload", handleBeforeUnload);
@@ -123,6 +130,7 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
 
     return () => {
       active = false;
+      ctrl.abort();
       window.removeEventListener("beforeunload", handleBeforeUnload);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       closeSource();
@@ -278,4 +286,4 @@ export function LogTerminal({ nodeId, offline = false }: LogTerminalProps) {
       </div>
     </div>
   );
-}
+});

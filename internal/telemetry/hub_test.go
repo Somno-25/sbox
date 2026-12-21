@@ -554,3 +554,54 @@ func TestHub_MetadataVariationsAndRapidConnectionChurn(t *testing.T) {
 		t.Errorf("expected 2 active connections in tracker after churn, got %d", trackedCount)
 	}
 }
+
+func TestHub_TrafficFallbackWhenConnectionsUnavailable(t *testing.T) {
+	var mu sync.Mutex
+	var got []TrafficDelta
+
+	h := NewHub(func(deltas []TrafficDelta) {
+		mu.Lock()
+		got = append(got, deltas...)
+		mu.Unlock()
+	})
+	h.trafficFallbackGrace = 20 * time.Millisecond
+
+	// Within grace period after start, /traffic must NOT emit fallback deltas.
+	h.metricsMu.Lock()
+	h.startedAt = time.Now()
+	h.metricsMu.Unlock()
+	h.handleTrafficMessage([]byte(`{"up":100,"down":200}`))
+	mu.Lock()
+	if len(got) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected no fallback delta during grace period, got %+v", got)
+	}
+	mu.Unlock()
+
+	// Past grace period while /connections is down, /traffic emits fallback deltas.
+	h.metricsMu.Lock()
+	h.startedAt = time.Now().Add(-time.Second)
+	h.metricsMu.Unlock()
+	h.handleTrafficMessage([]byte(`{"up":300,"down":700}`))
+	mu.Lock()
+	if len(got) != 1 || got[0].Upload != 300 || got[0].Download != 700 {
+		mu.Unlock()
+		t.Fatalf("expected fallback delta {300 700}, got %+v", got)
+	}
+	mu.Unlock()
+
+	// When /connections recovers after previously tracking totals, fallback bytes are deducted to avoid double-counting.
+	h.deltaMu.Lock()
+	h.totalTrackerInit = true
+	h.lastTotalUpload = 1000
+	h.lastTotalDownload = 2000
+	h.deltaMu.Unlock()
+	h.handleConnectionsMessage([]byte(`{"uploadTotal":1300,"downloadTotal":2700,"connections":[]}`))
+	mu.Lock()
+	if len(got) != 1 {
+		mu.Unlock()
+		t.Fatalf("expected reconnect catch-up to be deduplicated, got %+v", got)
+	}
+	mu.Unlock()
+}
+

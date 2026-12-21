@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, buildSSEUrl } from "@/lib/api";
+import { api, buildSSEUrl, isAbortError } from "@/lib/api";
 import type {
   ClusterSummary,
   CoreStatus,
@@ -62,13 +62,17 @@ export function useDashboardStream(
   const [cluster, setCluster] = useState<ClusterSummary | null>(null);
   const [history, setHistory] = useState<ThroughputPoint[]>(() => createEmptyHistory());
   const sourceRef = useRef<EventSource | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const reqSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     const seq = ++reqSeqRef.current;
     try {
-      const data = await api.getDashboardSummary(nodeId);
-      if (seq !== reqSeqRef.current) return;
+      const data = await api.getDashboardSummary(nodeId, ctrl.signal);
+      if (seq !== reqSeqRef.current || ctrl.signal.aborted) return;
       setNode(data.node ?? null);
       setCore(data.core);
       setMetrics(data.metrics);
@@ -76,10 +80,10 @@ export function useDashboardStream(
       if (data.cluster) setCluster(data.cluster);
       setError(null);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
+      if (seq !== reqSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
       setError(err instanceof Error ? err.message : "加载状态失败");
     } finally {
-      if (seq === reqSeqRef.current) {
+      if (seq === reqSeqRef.current && !ctrl.signal.aborted) {
         setLoading(false);
       }
     }
@@ -87,13 +91,25 @@ export function useDashboardStream(
 
   useEffect(() => {
     if (!enabled) {
+      abortRef.current?.abort();
       setConnected(false);
       return;
     }
 
+    // Immediately clear previous node's state so stale info never lingers on node switch.
     setLoading(true);
+    setConnected(false);
+    setError(null);
+    setNode(null);
+    setCore(null);
+    setMetrics(null);
+    setSystem(null);
     setHistory(createEmptyHistory());
     void refresh();
+
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [enabled, nodeId, refresh]);
 
   useEffect(() => {
@@ -120,14 +136,17 @@ export function useDashboardStream(
       sourceRef.current = es;
 
       es.onopen = () => {
+        if (closed) return;
         retryDelay = BASE_RETRY_MS;
         setConnected(true);
         setError(null);
       };
 
       const handleMetrics = (ev: MessageEvent) => {
+        if (closed) return;
         try {
           const payload = JSON.parse(ev.data) as DashboardStreamPayload;
+          if (payload.node_id && payload.node_id !== nodeId) return;
           if (payload.core) setCore(payload.core);
           if (payload.cluster) setCluster(payload.cluster);
           if (payload.metrics) {
@@ -151,6 +170,7 @@ export function useDashboardStream(
       es.onmessage = handleMetrics;
 
       es.onerror = () => {
+        if (closed) return;
         setConnected(false);
         es.close();
         if (sourceRef.current === es) {

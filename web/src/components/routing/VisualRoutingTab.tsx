@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -13,7 +13,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useNode } from "@/contexts/NodeContext";
 import { useToast } from "@/components/ui/Toast";
@@ -132,15 +132,23 @@ export function VisualRoutingTab({
   const [ipIsPrivate, setIpIsPrivate] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
   const loadAll = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadAbortRef.current = ctrl;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const [presetsRes, rulesRes, memRes, ibRes] = await Promise.all([
-        api.listRoutingPresets(),
-        api.listRoutingRules(activeNodeId),
-        api.listMembers().catch(() => ({ members: [] })),
-        api.listInbounds(activeNodeId).catch(() => ({ inbounds: [] })),
+        api.listRoutingPresets(ctrl.signal),
+        api.listRoutingRules(activeNodeId, ctrl.signal),
+        api.listMembers(ctrl.signal).catch(() => ({ members: [] })),
+        api.listInbounds(activeNodeId, ctrl.signal).catch(() => ({ inbounds: [] })),
       ]);
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted) return;
 
       const presetList = Array.isArray(presetsRes.presets) ? presetsRes.presets : [];
       const ruleList = Array.isArray(rulesRes.rules) ? rulesRes.rules : [];
@@ -176,14 +184,20 @@ export function VisualRoutingTab({
         return next;
       });
     } catch (err) {
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
       toast.error("加载分流规则失败", err instanceof ApiError ? err.message : undefined);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !ctrl.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [activeNodeId, toast]);
 
   useEffect(() => {
     void loadAll();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadAll, refreshSignal]);
 
   const activePresetByKey = useMemo(() => {

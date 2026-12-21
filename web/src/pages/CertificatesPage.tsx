@@ -15,7 +15,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatDateTime } from "@/lib/format";
@@ -128,18 +128,23 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<RealityProbeResult | null>(null);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+
   const loadCertificates = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadAbortRef.current = ctrl;
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
-      const res = await api.listCertificates(activeNodeId);
-      if (seq !== loadSeqRef.current) return;
+      const res = await api.listCertificates(activeNodeId, ctrl.signal);
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted) return;
       setCerts(Array.isArray(res.certificates) ? res.certificates : []);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
       toast.error("加载证书列表失败", err instanceof ApiError ? err.message : undefined);
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (seq === loadSeqRef.current && !ctrl.signal.aborted) {
         setLoading(false);
       }
     }
@@ -147,6 +152,9 @@ export function CertificatesPage({ onNavigate }: { onNavigate?: (route: AppRoute
 
   useEffect(() => {
     void loadCertificates();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadCertificates]);
 
   const copyValue = async (key: string, val: string, label: string) => {

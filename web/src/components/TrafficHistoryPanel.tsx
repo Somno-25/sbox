@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, Radio, RefreshCw, RotateCcw, Server } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format";
 import { useNode } from "@/contexts/NodeContext";
@@ -28,7 +28,9 @@ interface TrafficHistoryPanelProps {
   mode?: "cluster" | "node";
 }
 
-export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
+export const TrafficHistoryPanel = React.memo(function TrafficHistoryPanel({
+  mode,
+}: TrafficHistoryPanelProps = {}) {
   const { activeNodeId, activeNode, nodes } = useNode();
   const toast = useToast();
   const [range, setRange] = useState<TrafficRange>("24h");
@@ -38,28 +40,51 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
   const [resetting, setResetting] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const effectiveScopeAll =
     mode === "cluster" ? true : mode === "node" ? false : scopeAllNodes;
   const queryNodeId = effectiveScopeAll ? undefined : activeNodeId;
 
   const loadStats = useCallback(
-    async (r: TrafficRange, nodeId?: number) => {
-      setLoading(true);
+    async (r: TrafficRange, nodeId?: number, silent = false) => {
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const seq = ++reqSeqRef.current;
+      if (!silent) setLoading(true);
       try {
-        const res = await api.getTrafficStats({ range: r, node_id: nodeId });
+        const res = await api.getTrafficStats({ range: r, node_id: nodeId }, ctrl.signal);
+        if (seq !== reqSeqRef.current || ctrl.signal.aborted) return;
         setStats(res);
       } catch (err) {
-        toast.error("加载历史流量统计失败", err instanceof ApiError ? err.message : undefined);
+        if (seq !== reqSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
+        if (!silent) {
+          toast.error("加载历史流量统计失败", err instanceof ApiError ? err.message : undefined);
+        }
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current && !ctrl.signal.aborted && !silent) {
+          setLoading(false);
+        }
       }
     },
     [toast],
   );
 
   useEffect(() => {
-    void loadStats(range, queryNodeId);
+    setStats(null);
+    setHoverIdx(null);
+    void loadStats(range, queryNodeId, false);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadStats(range, queryNodeId, true);
+      }
+    }, 30_000);
+    return () => {
+      window.clearInterval(timer);
+      abortRef.current?.abort();
+    };
   }, [range, queryNodeId, loadStats]);
 
   const handleResetAll = async () => {
@@ -68,7 +93,7 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
       await api.resetTraffic({ scope: "all" });
       setConfirmReset(false);
       toast.success("已重置全部流量统计");
-      await loadStats(range, queryNodeId);
+      await loadStats(range, queryNodeId, false);
     } catch (err) {
       toast.error("重置流量失败", err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -78,7 +103,21 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
 
   const series = stats?.series ?? [];
   const byInbound = stats?.by_inbound ?? [];
-  const byNode = stats?.by_node ?? [];
+  const byNode = useMemo(() => {
+    if (stats?.by_node && stats.by_node.length > 0) return stats.by_node;
+    if (mode !== "node" && nodes.length > 0) {
+      return nodes.map((n) => ({
+        id: n.id,
+        name: n.name,
+        is_local: n.is_local,
+        upload_bytes: 0,
+        download_bytes: 0,
+      }));
+    }
+    return [];
+  }, [stats?.by_node, mode, nodes]);
+
+  const rangeLabel = RANGES.find((r) => r.id === range)?.label ?? "24 小时";
 
   const { maxBucket, sumUp, sumDown } = useMemo(() => {
     let maxVal = 1;
@@ -331,7 +370,7 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
             <div className="space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-medium text-ink">
                 <Server className="h-3.5 w-3.5 text-ok" />
-                <span>各 VPS 节点累计总流量</span>
+                <span>各 VPS 节点流量统计（近 {rangeLabel}）</span>
               </div>
 
               <div className="space-y-2">
@@ -427,4 +466,4 @@ export function TrafficHistoryPanel({ mode }: TrafficHistoryPanelProps = {}) {
       </div>
     </Panel>
   );
-}
+});

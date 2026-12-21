@@ -132,11 +132,12 @@ type Hub struct {
 	onDelta func(deltas []TrafficDelta)
 
 	// Configurable timings (overridable in unit tests).
-	metricsInterval time.Duration
-	initialBackoff  time.Duration
-	maxBackoff      time.Duration
-	httpClient      *http.Client
-	dialer          *websocket.Dialer
+	metricsInterval      time.Duration
+	initialBackoff       time.Duration
+	maxBackoff           time.Duration
+	trafficFallbackGrace time.Duration
+	httpClient           *http.Client
+	dialer               *websocket.Dialer
 
 	// Lifecycle management.
 	lifeMu    sync.Mutex
@@ -146,10 +147,12 @@ type Hub struct {
 	wg        sync.WaitGroup
 
 	// Metrics & connection status.
-	metricsMu     sync.RWMutex
-	snapshot      Snapshot
-	streamUp      map[string]bool
-	latestConns   []ConnectionItem
+	metricsMu      sync.RWMutex
+	snapshot       Snapshot
+	streamUp       map[string]bool
+	latestConns    []ConnectionItem
+	startedAt      time.Time
+	lastConnSnapAt time.Time
 
 	// Connection-ID & process-total delta tracker.
 	deltaMu           sync.Mutex
@@ -157,6 +160,8 @@ type Hub struct {
 	totalTrackerInit  bool
 	lastTotalUpload   int64
 	lastTotalDownload int64
+	fallbackUp        int64
+	fallbackDown      int64
 	lastActiveKey     deltaKey
 
 	// Ring-buffer log store.
@@ -179,10 +184,11 @@ type Hub struct {
 // NewHub constructs a telemetry Hub invoking onDelta whenever connection byte counters advance.
 func NewHub(onDelta func(deltas []TrafficDelta)) *Hub {
 	return &Hub{
-		onDelta:         onDelta,
-		metricsInterval: defaultMetricsInterval,
-		initialBackoff:  defaultInitialBackoff,
-		maxBackoff:      defaultMaxBackoff,
+		onDelta:              onDelta,
+		metricsInterval:      defaultMetricsInterval,
+		initialBackoff:       defaultInitialBackoff,
+		maxBackoff:           defaultMaxBackoff,
+		trafficFallbackGrace: 5 * time.Second,
 		httpClient: &http.Client{
 			Timeout: 5 * time.Second,
 			Transport: &http.Transport{
@@ -207,6 +213,11 @@ func NewHub(onDelta func(deltas []TrafficDelta)) *Hub {
 // Calling Start while already running cleanly stops the previous loops first.
 func (h *Hub) Start(ctx context.Context, clashAddr, secret string) {
 	h.Stop()
+
+	h.metricsMu.Lock()
+	h.startedAt = time.Now()
+	h.lastConnSnapAt = time.Time{}
+	h.metricsMu.Unlock()
 
 	h.lifeMu.Lock()
 	h.clashAddr = strings.TrimSpace(clashAddr)
@@ -271,7 +282,14 @@ func (h *Hub) Stop() {
 	h.snapshot.DownSpeed = 0
 	h.snapshot.MemoryInuse = 0
 	h.snapshot.ActiveConnections = 0
+	h.startedAt = time.Time{}
+	h.lastConnSnapAt = time.Time{}
 	h.metricsMu.Unlock()
+
+	h.deltaMu.Lock()
+	h.fallbackUp = 0
+	h.fallbackDown = 0
+	h.deltaMu.Unlock()
 }
 
 // PublishLog records a log entry in the ring buffer and fans it out to active log subscribers.
@@ -602,12 +620,37 @@ func (h *Hub) handleTrafficMessage(data []byte) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return
 	}
+	now := time.Now()
 	h.metricsMu.Lock()
 	h.snapshot.UpSpeed = p.Up
 	h.snapshot.DownSpeed = p.Down
 	h.snapshot.CoreConnected = true
-	h.snapshot.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	h.snapshot.UpdatedAt = now.UTC().Format(time.RFC3339)
+	connStreamUp := h.streamUp["connections"]
+	grace := h.trafficFallbackGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+	connStale := !connStreamUp &&
+		((!h.lastConnSnapAt.IsZero() && now.Sub(h.lastConnSnapAt) >= grace) ||
+			(h.lastConnSnapAt.IsZero() && !h.startedAt.IsZero() && now.Sub(h.startedAt) >= grace))
+	if connStale && (p.Up > 0 || p.Down > 0) {
+		h.snapshot.TotalUpload += p.Up
+		h.snapshot.TotalDownload += p.Down
+	}
 	h.metricsMu.Unlock()
+
+	// Fallback: if the /connections WS stream has been unavailable past the grace period,
+	// still account node-level bytes from /traffic so per-node traffic statistics are never lost.
+	if connStale && (p.Up > 0 || p.Down > 0) {
+		h.deltaMu.Lock()
+		h.fallbackUp += p.Up
+		h.fallbackDown += p.Down
+		h.deltaMu.Unlock()
+		if h.onDelta != nil {
+			h.onDelta([]TrafficDelta{{Upload: p.Up, Download: p.Down}})
+		}
+	}
 }
 
 func (h *Hub) handleMemoryMessage(data []byte) {
@@ -640,6 +683,7 @@ func (h *Hub) handleConnectionsMessage(data []byte) {
 }
 
 func (h *Hub) recordConnectionsSnapshot(p clashConnectionsPayload, items []ConnectionItem) {
+	now := time.Now()
 	h.metricsMu.Lock()
 	h.snapshot.ActiveConnections = len(items)
 	h.snapshot.TotalUpload = p.UploadTotal
@@ -648,7 +692,8 @@ func (h *Hub) recordConnectionsSnapshot(p clashConnectionsPayload, items []Conne
 		h.snapshot.MemoryInuse = p.Memory
 	}
 	h.snapshot.CoreConnected = true
-	h.snapshot.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	h.snapshot.UpdatedAt = now.UTC().Format(time.RFC3339)
+	h.lastConnSnapAt = now
 	h.latestConns = items
 	h.metricsMu.Unlock()
 
@@ -754,6 +799,19 @@ func (h *Hub) computeTrafficDeltas(uploadTotal, downloadTotal int64, items []Con
 	} else if !h.totalTrackerInit {
 		// Clean 0/0 baseline at fresh sing-box boot so even the very first short connection is captured.
 		h.totalTrackerInit = true
+	}
+
+	if h.fallbackUp > 0 || h.fallbackDown > 0 {
+		totalDeltaUp -= h.fallbackUp
+		if totalDeltaUp < 0 {
+			totalDeltaUp = 0
+		}
+		totalDeltaDown -= h.fallbackDown
+		if totalDeltaDown < 0 {
+			totalDeltaDown = 0
+		}
+		h.fallbackUp = 0
+		h.fallbackDown = 0
 	}
 
 	gapUp := totalDeltaUp - connUpSum

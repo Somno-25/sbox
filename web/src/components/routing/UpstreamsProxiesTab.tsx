@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -12,7 +12,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { formatDateTime } from "@/lib/format";
 import { useNode } from "@/contexts/NodeContext";
@@ -95,28 +95,47 @@ export function UpstreamsProxiesTab({ onOutboundsChanged }: UpstreamsProxiesTabP
   const [batchTestingGroup, setBatchTestingGroup] = useState<string | null>(null);
   const [selectingKey, setSelectingKey] = useState<string | null>(null);
 
+  const upstreamsAbortRef = useRef<AbortController | null>(null);
+  const upstreamsSeqRef = useRef(0);
+  const proxiesAbortRef = useRef<AbortController | null>(null);
+  const proxiesSeqRef = useRef(0);
+
   const loadUpstreams = useCallback(async () => {
+    upstreamsAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    upstreamsAbortRef.current = ctrl;
+    const seq = ++upstreamsSeqRef.current;
     setLoadingSubs(true);
     try {
-      const res = await api.listUpstreams(activeNodeId);
+      const res = await api.listUpstreams(activeNodeId, ctrl.signal);
+      if (seq !== upstreamsSeqRef.current || ctrl.signal.aborted) return;
       setUpstreams(Array.isArray(res.upstreams) ? res.upstreams : []);
     } catch (err) {
+      if (seq !== upstreamsSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
       toast.error("加载上游订阅失败", err instanceof ApiError ? err.message : undefined);
     } finally {
-      setLoadingSubs(false);
+      if (seq === upstreamsSeqRef.current && !ctrl.signal.aborted) {
+        setLoadingSubs(false);
+      }
     }
   }, [activeNodeId, toast]);
 
   const loadProxyGroups = useCallback(
     async (silent = false) => {
       if (nodeOffline) {
+        proxiesAbortRef.current?.abort();
         setGroups([]);
         setProxyError(null);
         return;
       }
+      proxiesAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      proxiesAbortRef.current = ctrl;
+      const seq = ++proxiesSeqRef.current;
       if (!silent) setLoadingProxies(true);
       try {
-        const res = await api.listProxyGroups(activeNodeId);
+        const res = await api.listProxyGroups(activeNodeId, ctrl.signal);
+        if (seq !== proxiesSeqRef.current || ctrl.signal.aborted) return;
         const list = Array.isArray(res.groups) ? res.groups : [];
         setGroups(list);
         setProxyError(null);
@@ -132,6 +151,7 @@ export function UpstreamsProxiesTab({ onOutboundsChanged }: UpstreamsProxiesTabP
           return next;
         });
       } catch (err) {
+        if (seq !== proxiesSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
         setGroups([]);
         setProxyError(
           err instanceof ApiError
@@ -139,7 +159,9 @@ export function UpstreamsProxiesTab({ onOutboundsChanged }: UpstreamsProxiesTabP
             : "无法读取 Clash API 策略组（请确认目标节点 sing-box 正在运行）",
         );
       } finally {
-        setLoadingProxies(false);
+        if (seq === proxiesSeqRef.current && !ctrl.signal.aborted) {
+          setLoadingProxies(false);
+        }
       }
     },
     [activeNodeId, nodeOffline],
@@ -149,6 +171,10 @@ export function UpstreamsProxiesTab({ onOutboundsChanged }: UpstreamsProxiesTabP
     void loadUpstreams();
     setDelays({});
     void loadProxyGroups(false);
+    return () => {
+      upstreamsAbortRef.current?.abort();
+      proxiesAbortRef.current?.abort();
+    };
   }, [loadUpstreams, loadProxyGroups]);
 
   const openCreateModal = () => {

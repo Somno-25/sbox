@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Check,
@@ -49,7 +49,11 @@ function formatTimeShort(ts: string): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-export function AutoTuneCard({ nodeId, offline, isLocal = true }: AutoTuneCardProps) {
+export const AutoTuneCard = React.memo(function AutoTuneCard({
+  nodeId,
+  offline,
+  isLocal = true,
+}: AutoTuneCardProps) {
   const toast = useToast();
   const [status, setStatus] = useState<AutoTuneStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -58,21 +62,25 @@ export function AutoTuneCard({ nodeId, offline, isLocal = true }: AutoTuneCardPr
   const [showEvents, setShowEvents] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchStatus = useCallback(
     async (silent = false) => {
       if (offline) return;
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
       const seq = ++reqSeqRef.current;
       if (!silent) setLoading(true);
       try {
-        const res = await api.getAutoTuneStatus(nodeId);
-        if (seq === reqSeqRef.current) {
+        const res = await api.getAutoTuneStatus(nodeId, ctrl.signal);
+        if (seq === reqSeqRef.current && !ctrl.signal.aborted) {
           setStatus(res);
         }
       } catch {
-        // Keep last status on transient poll failure
+        // Keep last status on transient poll failure or abort
       } finally {
-        if (seq === reqSeqRef.current && !silent) {
+        if (seq === reqSeqRef.current && !ctrl.signal.aborted && !silent) {
           setLoading(false);
         }
       }
@@ -86,9 +94,14 @@ export function AutoTuneCard({ nodeId, offline, isLocal = true }: AutoTuneCardPr
     if (offline) return;
     void fetchStatus(false);
     const timer = window.setInterval(() => {
-      void fetchStatus(true);
+      if (!document.hidden) {
+        void fetchStatus(true);
+      }
     }, 15000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      abortRef.current?.abort();
+    };
   }, [fetchStatus, offline]);
 
   const handleToggle = async () => {
@@ -355,4 +368,4 @@ export function AutoTuneCard({ nodeId, offline, isLocal = true }: AutoTuneCardPr
       )}
     </Panel>
   );
-}
+});

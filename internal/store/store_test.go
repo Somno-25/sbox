@@ -418,3 +418,69 @@ func TestStoreCRUDCertificatesMembersInboundsNodesAndTraffic(t *testing.T) {
 		t.Fatalf("expected empty series after ResetTraffic(all), got %+v", statsAfter.Series)
 	}
 }
+
+func TestTrafficTotalsByNodeAndScopedByNode(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	n2 := &model.Node{Name: "jp-tokyo"}
+	if err := st.CreateNode(ctx, n2); err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+
+	now := time.Now().UTC()
+	// Record old traffic 10 days ago on node 1, and recent traffic today on node 2.
+	if err := st.RecordTrafficDeltas(ctx, 1, now.Add(-10*24*time.Hour), []TrafficDeltaInput{
+		{InboundTag: "", MemberName: "", Upload: 1000, Download: 2000},
+	}); err != nil {
+		t.Fatalf("RecordTrafficDeltas node 1 old: %v", err)
+	}
+	if err := st.RecordTrafficDeltas(ctx, n2.ID, now, []TrafficDeltaInput{
+		{InboundTag: "", MemberName: "", Upload: 400, Download: 600},
+	}); err != nil {
+		t.Fatalf("RecordTrafficDeltas node 2 now: %v", err)
+	}
+
+	// Cumulative totals should include both nodes regardless of age.
+	totals, err := st.TrafficTotalsByNode(ctx)
+	if err != nil {
+		t.Fatalf("TrafficTotalsByNode: %v", err)
+	}
+	if totals[1] != [2]int64{1000, 2000} {
+		t.Fatalf("expected node 1 cumulative {1000 2000}, got %v", totals[1])
+	}
+	if totals[n2.ID] != [2]int64{400, 600} {
+		t.Fatalf("expected node 2 cumulative {400 600}, got %v", totals[n2.ID])
+	}
+
+	// 24h range by_node should only count node 2's recent traffic (node 1 shows 0).
+	stats24h, err := st.GetTrafficStats(ctx, "24h", 0, 0, 0)
+	if err != nil {
+		t.Fatalf("GetTrafficStats(24h): %v", err)
+	}
+	byID24 := map[int64][2]int64{}
+	for _, n := range stats24h.ByNode {
+		byID24[n.ID] = [2]int64{n.UploadBytes, n.DownloadBytes}
+	}
+	if byID24[1] != [2]int64{0, 0} || byID24[n2.ID] != [2]int64{400, 600} {
+		t.Fatalf("unexpected 24h by_node: %+v", stats24h.ByNode)
+	}
+
+	// 30d range by_node should include both node 1 and node 2.
+	stats30d, err := st.GetTrafficStats(ctx, "30d", 0, 0, 0)
+	if err != nil {
+		t.Fatalf("GetTrafficStats(30d): %v", err)
+	}
+	byID30 := map[int64][2]int64{}
+	for _, n := range stats30d.ByNode {
+		byID30[n.ID] = [2]int64{n.UploadBytes, n.DownloadBytes}
+	}
+	if byID30[1] != [2]int64{1000, 2000} || byID30[n2.ID] != [2]int64{400, 600} {
+		t.Fatalf("unexpected 30d by_node: %+v", stats30d.ByNode)
+	}
+}
+

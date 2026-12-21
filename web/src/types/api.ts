@@ -1087,3 +1087,78 @@ export interface RemoteBackupListResponse {
 export interface RemoteBackupPushResponse {
   entry: RemoteBackupEntry;
 }
+
+// --- Autonomous Network Tuning ---
+
+export type AutoTuneState =
+  | "balanced"
+  | "low_latency"
+  | "throughput"
+  | "udp_boost"
+  | "mem_guard"
+  | "readonly"
+  | "paused";
+
+export type AutoTuneCapability = "full" | "readonly" | "unsupported";
+
+export interface AutoTuneMetrics {
+  avg_packet_bytes: number;
+  packet_rate: number;
+  throughput_bps: number;
+  tcp_retrans_rate: number;
+  tcp_out_segs_delta: number;
+  udp_rcvbuf_errors_delta: number;
+  mem_total_bytes: number;
+  mem_available_bytes: number;
+  mem_available_pct: number;
+  sampled_at: string;
+}
+
+export interface AutoTuneSysctlSnapshot {
+  congestion_control: string;
+  available_congestion?: string[];
+  default_qdisc: string;
+  rmem_max: number;
+  wmem_max: number;
+  rmem_default: number;
+  wmem_default: number;
+  tcp_rmem: string;
+  tcp_wmem: string;
+  tcp_notsent_lowat: number;
+  tcp_slow_start_after_idle: number;
+  tcp_mtu_probing: number;
+  tcp_fastopen: number;
+  tcp_tw_reuse: number;
+  somaxconn: number;
+  netdev_max_backlog: number;
+  tcp_ecn: number;
+}
+
+export interface AutoTuneAdjustmentEvent {
+  timestamp: string;
+  from_state: AutoTuneState;
+  to_state: AutoTuneState;
+  reason: string;
+  changes?: Record<string, string>;
+  rollback?: boolean;
+}
+
+export interface AutoTuneStatus {
+  enabled: boolean;
+  capability: AutoTuneCapability;
+  capability_reason?: string;
+  state: AutoTuneState;
+  state_reason?: string;
+  memory_tier: string;
+  has_udp_workload: boolean;
+  writable_sysctl: boolean;
+  baseline_saved: boolean;
+  persisted_conf_path?: string;
+  degrade_rollback_count: number;
+  cooldown_until?: string;
+  current: AutoTuneSysctlSnapshot;
+  metrics: AutoTuneMetrics;
+  recent_events: AutoTuneAdjustmentEvent[];
+  updated_at: string;
+}
+

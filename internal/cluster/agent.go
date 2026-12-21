@@ -19,6 +19,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/sbox-panel/sbox-panel/internal/autotune"
 	"github.com/sbox-panel/sbox-panel/internal/cert"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
 	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
@@ -52,6 +53,7 @@ type agentRunner struct {
 	publicIPv6        string
 	coreMgr           *coremgr.Manager
 	telHub            *telemetry.Hub
+	autoTuner         *autotune.Engine
 	dialer            *websocket.Dialer
 	reconnectSchedule []time.Duration
 	telemetryInterval time.Duration
@@ -193,6 +195,16 @@ func runAgent(ctx context.Context, cfg AgentConfig, opts agentOptions) error {
 	})
 	runner.telHub = telHub
 
+	autoTuner := autotune.NewEngine(autotune.Options{
+		DataDir: dataDir,
+		OnLog: func(level, msg string) {
+			telHub.PublishLog(level, "autotune", msg)
+		},
+	})
+	runner.autoTuner = autoTuner
+	autoTuner.Start(ctx)
+	defer autoTuner.Stop()
+
 	coreMgr := coremgr.NewManager(coremgr.Options{
 		DataDir:      dataDir,
 		ClashAPIAddr: clashAddr,
@@ -212,6 +224,7 @@ func runAgent(ctx context.Context, cfg AgentConfig, opts agentOptions) error {
 
 	// Control/Data Plane Decoupling: start sing-box IMMEDIATELY if config & binary exist on disk!
 	if len(persistedCfg) > 0 {
+		autoTuner.NotifyConfigChanged(persistedCfg)
 		patched := patchConfigClashAPI(persistedCfg, actualClashAddr, actualClashSecret)
 		if err := coreMgr.EnsureConfig(patched); err != nil {
 			telHub.PublishLog("warn", "agent", "failed to sync persisted config: "+err.Error())
@@ -469,9 +482,16 @@ func (a *agentRunner) sendTelemetry(sess *agentSession) error {
 		uptime = 0
 	}
 
+	var atStatus *autotune.Status
+	if a.autoTuner != nil {
+		st := a.autoTuner.Status()
+		atStatus = &st
+	}
+
 	frame := telemetryFrame{
 		Snapshot:  a.telHub.Snapshot(),
 		Core:      a.coreMgr.Status(),
+		AutoTune:  atStatus,
 		MemBytes:  mem.Alloc,
 		UptimeSec: uptime,
 	}
@@ -655,6 +675,9 @@ func (a *agentRunner) handleRPC(agentCtx, sessionCtx context.Context, sess *agen
 				cancel()
 
 				if err == nil {
+					if a.autoTuner != nil {
+						a.autoTuner.NotifyConfigChanged(patched)
+					}
 					if writeErr := writeFileAtomic(a.runConfigPath, patched, 0o600); writeErr != nil {
 						err = fmt.Errorf("persist run/config.json: %w", writeErr)
 					} else {
@@ -796,6 +819,37 @@ func (a *agentRunner) handleRPC(agentCtx, sessionCtx context.Context, sess *agen
 		resp = DetectIPResult{
 			PublicIPv4: v4,
 			PublicIPv6: v6,
+		}
+
+	case MethodAutoTuneStatus:
+		if a.autoTuner != nil {
+			resp = a.autoTuner.Status()
+		} else {
+			resp = autotune.Status{
+				Enabled:          false,
+				Capability:       autotune.CapabilityReadOnly,
+				CapabilityReason: "自动调优引擎未初始化",
+				State:            autotune.StateReadOnly,
+			}
+		}
+
+	case MethodAutoTuneSetEnabled:
+		var p autoTuneSetEnabledReq
+		if err = json.Unmarshal(req.Payload, &p); err == nil {
+			if a.autoTuner == nil {
+				err = errors.New("autotune engine not initialized")
+			} else {
+				resp = a.autoTuner.SetEnabled(p.Enabled)
+				pushTelemetry = true
+			}
+		}
+
+	case MethodAutoTuneRestore:
+		if a.autoTuner == nil {
+			err = errors.New("autotune engine not initialized")
+		} else {
+			resp, err = a.autoTuner.RestoreBaseline()
+			pushTelemetry = true
 		}
 
 	case rpcCertSelfSigned:

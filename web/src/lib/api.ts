@@ -1,6 +1,7 @@
 import { apiUrl } from "@/lib/basePath";
 import type {
   AuthStatusResponse,
+  AutoTuneStatus,
   BackupRestoreResponse,
   CertificateItem,
   CertificatesResponse,
@@ -833,5 +834,20 @@ export const api = {
     request<BackupRestoreResponse>("/backup/remote/restore", {
       method: "POST",
       body: payload,
+    }),
+
+  // Autonomous Network Tuning (node-scoped)
+  getAutoTuneStatus: (nodeId?: number) =>
+    request<AutoTuneStatus>(withNodeId("/autotune/status", nodeId)),
+
+  setAutoTuneEnabled: (enabled: boolean, nodeId?: number) =>
+    request<AutoTuneStatus>(withNodeId("/autotune/enabled", nodeId), {
+      method: "PUT",
+      body: { enabled },
+    }),
+
+  restoreAutoTuneBaseline: (nodeId?: number) =>
+    request<AutoTuneStatus>(withNodeId("/autotune/restore", nodeId), {
+      method: "POST",
     }),
 };

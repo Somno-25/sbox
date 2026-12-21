@@ -515,11 +515,13 @@ func buildSingboxOutbounds(rn resolvedNode, allocHelperTag func(string) string) 
 func buildSingboxVLESS(rn resolvedNode) map[string]any {
 	s := rn.vless
 	ob := map[string]any{
-		"type":        "vless",
-		"tag":         rn.Name,
-		"server":      rn.Host,
-		"server_port": rn.Port,
-		"uuid":        strings.TrimSpace(rn.Member.UUID),
+		"type":            "vless",
+		"tag":             rn.Name,
+		"server":          rn.Host,
+		"server_port":     rn.Port,
+		"uuid":            strings.TrimSpace(rn.Member.UUID),
+		"packet_encoding": "xudp",
+		"udp_fragment":    true,
 	}
 	if flow := applyVLESSFlow(s); flow != "" {
 		ob["flow"] = flow
@@ -582,21 +584,26 @@ func buildSingboxHysteria2(rn resolvedNode) map[string]any {
 	}
 
 	ob := map[string]any{
-		"type":        "hysteria2",
-		"tag":         rn.Name,
-		"server":      rn.Host,
-		"server_port": rn.Port,
-		"password":    strings.TrimSpace(rn.Member.Password),
-		"tls":         tlsObj,
+		"type":         "hysteria2",
+		"tag":          rn.Name,
+		"server":       rn.Host,
+		"server_port":  rn.Port,
+		"password":     strings.TrimSpace(rn.Member.Password),
+		"udp_fragment": true,
+		"tls":          tlsObj,
 	}
 	if ports := normalizePortRanges(s.ServerPorts, ":"); len(ports) > 0 {
 		ob["server_ports"] = ports
 	}
-	if s.UpMbps > 0 {
-		ob["up_mbps"] = s.UpMbps
-	}
-	if s.DownMbps > 0 {
-		ob["down_mbps"] = s.DownMbps
+	// When the server enforces BBR (ignore_client_bandwidth), omit client Brutal up/down
+	// targets so weak-network/mobile clients also negotiate BBR instead of self-congesting.
+	if !s.IgnoreClientBandwidth {
+		if s.UpMbps > 0 {
+			ob["up_mbps"] = s.UpMbps
+		}
+		if s.DownMbps > 0 {
+			ob["down_mbps"] = s.DownMbps
+		}
 	}
 	if obfsPw := strings.TrimSpace(s.ObfsPassword); obfsPw != "" {
 		ob["obfs"] = map[string]any{
@@ -627,6 +634,7 @@ func buildSingboxTUIC(rn resolvedNode) map[string]any {
 		"password":           strings.TrimSpace(rn.Member.Password),
 		"congestion_control": s.CongestionControl,
 		"udp_relay_mode":     "native",
+		"udp_fragment":       true,
 		"tls":                tlsObj,
 	}
 	if s.ZeroRTTHandshake {
@@ -669,6 +677,9 @@ func buildSingboxShadowsocks(rn resolvedNode) map[string]any {
 	if rn.ss.Network == "tcp" || rn.ss.Network == "udp" {
 		ob["network"] = rn.ss.Network
 	}
+	if rn.ss.Network != "tcp" {
+		ob["udp_fragment"] = true
+	}
 	return ob
 }
 
@@ -683,12 +694,13 @@ func buildSingboxTrojan(rn resolvedNode) map[string]any {
 	}
 
 	ob := map[string]any{
-		"type":        "trojan",
-		"tag":         rn.Name,
-		"server":      rn.Host,
-		"server_port": rn.Port,
-		"password":    strings.TrimSpace(rn.Member.Password),
-		"tls":         tlsObj,
+		"type":         "trojan",
+		"tag":          rn.Name,
+		"server":       rn.Host,
+		"server_port":  rn.Port,
+		"password":     strings.TrimSpace(rn.Member.Password),
+		"udp_fragment": true,
+		"tls":          tlsObj,
 	}
 	if tr := buildSingboxTransport(s.Transport, s.WSPath, s.WSHost, s.GRPCServiceName); tr != nil {
 		ob["transport"] = tr

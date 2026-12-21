@@ -376,11 +376,13 @@ func buildClashHysteria2(rn resolvedNode) map[string]any {
 	if ports := normalizePortRanges(s.ServerPorts, "-"); len(ports) > 0 {
 		p["ports"] = strings.Join(ports, ",")
 	}
-	if s.UpMbps > 0 {
-		p["up"] = fmt.Sprintf("%d Mbps", s.UpMbps)
-	}
-	if s.DownMbps > 0 {
-		p["down"] = fmt.Sprintf("%d Mbps", s.DownMbps)
+	if !s.IgnoreClientBandwidth {
+		if s.UpMbps > 0 {
+			p["up"] = fmt.Sprintf("%d Mbps", s.UpMbps)
+		}
+		if s.DownMbps > 0 {
+			p["down"] = fmt.Sprintf("%d Mbps", s.DownMbps)
+		}
 	}
 	if obfsPw := strings.TrimSpace(s.ObfsPassword); obfsPw != "" {
 		p["obfs"] = "salamander"

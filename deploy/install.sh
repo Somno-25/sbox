@@ -809,6 +809,15 @@ ensure_unit_readwrite_bin_dir() {
   log_info "Updated ReadWritePaths in ${SERVICE_PATH} to include ${bin_dir} for in-place self-upgrade."
 }
 
+# Best-effort load BBR & fq kernel modules during install/upgrade so the built-in
+# autotune engine can immediately enable BBR without weakening ProtectKernelModules=true.
+ensure_kernel_net_modules() {
+  if command -v modprobe >/dev/null 2>&1; then
+    modprobe tcp_bbr 2>/dev/null || true
+    modprobe sch_fq 2>/dev/null || true
+  fi
+}
+
 write_systemd_unit() {
   local state_block rw_paths
   state_block="$(state_dir_block)"
@@ -838,19 +847,20 @@ KillMode=mixed
 LimitNOFILE=1048576
 TasksMax=4096
 
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ProtectKernelTunables=true
+ProtectKernelTunables=false
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=${rw_paths}
+ReadOnlyPaths=-/proc/sys/kernel -/proc/sys/vm -/proc/sys/fs
+ReadWritePaths=${rw_paths} -/proc/sys/net -/etc/sysctl.d
 
 StandardOutput=journal
 StandardError=journal
@@ -910,19 +920,20 @@ KillMode=mixed
 LimitNOFILE=1048576
 TasksMax=4096
 
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
 
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ProtectKernelTunables=true
+ProtectKernelTunables=false
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
-ReadWritePaths=${rw_paths}
+ReadOnlyPaths=-/proc/sys/kernel -/proc/sys/vm -/proc/sys/fs
+ReadWritePaths=${rw_paths} -/proc/sys/net -/etc/sysctl.d
 
 StandardOutput=journal
 StandardError=journal
@@ -1049,6 +1060,8 @@ do_install_or_upgrade() {
 
   install -m 0755 "$staged_bin" "${INSTALL_PATH}.new"
   mv -f "${INSTALL_PATH}.new" "$INSTALL_PATH"
+
+  ensure_kernel_net_modules
 
   case "$mode" in
     serve)

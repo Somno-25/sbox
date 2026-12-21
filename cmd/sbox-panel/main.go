@@ -22,6 +22,7 @@ import (
 
 	"github.com/sbox-panel/sbox-panel/internal/api"
 	"github.com/sbox-panel/sbox-panel/internal/auth"
+	"github.com/sbox-panel/sbox-panel/internal/autotune"
 	"github.com/sbox-panel/sbox-panel/internal/cluster"
 	"github.com/sbox-panel/sbox-panel/internal/coremgr"
 	"github.com/sbox-panel/sbox-panel/internal/model"
@@ -310,6 +311,16 @@ func runServe(args []string) error {
 	})
 
 	localDriver := cluster.NewLocalDriver(1, absDataDir, Version, coreMgr, hub)
+
+	autoTuner := autotune.NewEngine(autotune.Options{
+		DataDir: absDataDir,
+		OnLog: func(level, msg string) {
+			hub.PublishLog(level, "autotune", msg)
+		},
+	})
+	localDriver.SetAutoTuner(autoTuner)
+	autoTuner.Start(ctx)
+	defer autoTuner.Stop()
 
 	var apiServer *api.Server
 	var autoCoreInstallMu sync.Mutex

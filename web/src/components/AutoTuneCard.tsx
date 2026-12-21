@@ -33,7 +33,7 @@ const STATE_META: Record<
   AutoTuneState,
   { label: string; tone: "ok" | "accent" | "warn" | "danger" | "neutral"; dot: "ok" | "warn" | "danger" | "idle" }
 > = {
-  balanced: { label: "均衡自适应", tone: "ok", dot: "ok" },
+  balanced: { label: "最优基线", tone: "ok", dot: "ok" },
   low_latency: { label: "小包低延迟", tone: "accent", dot: "ok" },
   throughput: { label: "大包高吞吐", tone: "accent", dot: "ok" },
   udp_boost: { label: "UDP 缓冲扩容", tone: "warn", dot: "warn" },
@@ -157,7 +157,7 @@ export const AutoTuneCard = React.memo(function AutoTuneCard({
   return (
     <Panel
       title="全自动网络调优"
-      description="按内存档位与实时包长、重传率、UDP 丢包自动闭环调节内核网络栈，异常自动回滚，零人工干预"
+      description="按内存档位部署 BBR + FQ + BDP 缓冲上限，由 Linux 内核逐连接微秒级自动伸缩，并内置防 OOM、UDP 丢包扩容与基线自愈护栏"
       actions={
         <div className="flex flex-wrap items-center gap-1.5">
           {status && (
@@ -280,18 +280,18 @@ export const AutoTuneCard = React.memo(function AutoTuneCard({
 
             <div className="rounded-md border border-hairline bg-recessed/60 p-3">
               <div className="flex items-center justify-between text-[11px] text-ink-secondary">
-                <span>大小包流量画像</span>
+                <span>实时链路流量</span>
                 <Gauge className="h-3.5 w-3.5 text-ink-muted" />
               </div>
               <div className="mt-1.5 font-mono text-sm font-semibold text-ink tabular-nums">
-                {status.metrics.avg_packet_bytes > 0
-                  ? `${Math.round(status.metrics.avg_packet_bytes)} B / pkt`
+                {status.metrics.throughput_bps > 0
+                  ? formatSpeed(status.metrics.throughput_bps)
                   : "等待活跃流量"}
               </div>
               <div className="mt-1 font-mono text-[11px] text-ink-muted tabular-nums">
                 {status.metrics.packet_rate > 0
-                  ? `${Math.round(status.metrics.packet_rate)} pkt/s · ${formatSpeed(status.metrics.throughput_bps)}`
-                  : "采样周期 60s"}
+                  ? `${Math.round(status.metrics.packet_rate)} pkt/s · 可用内存 ${status.metrics.mem_available_pct.toFixed(0)}%`
+                  : `可用内存 ${status.metrics.mem_available_pct.toFixed(0)}% · 采样周期 60s`}
               </div>
             </div>
 
@@ -311,7 +311,7 @@ export const AutoTuneCard = React.memo(function AutoTuneCard({
 
             <div className="rounded-md border border-hairline bg-recessed/60 p-3">
               <div className="flex items-center justify-between text-[11px] text-ink-secondary">
-                <span>动态内核缓冲</span>
+                <span>内核缓冲上限 (自动伸缩)</span>
                 <Activity className="h-3.5 w-3.5 text-ink-muted" />
               </div>
               <div className="mt-1.5 font-mono text-sm font-semibold text-ink tabular-nums">
@@ -328,7 +328,7 @@ export const AutoTuneCard = React.memo(function AutoTuneCard({
             <span className="truncate">
               {status.capability !== "full" && status.state_reason === status.capability_reason
                 ? "当前以只读方式实时采集内核与流量指标"
-                : status.state_reason || "闭环自动监控中，无需人工干预"}
+                : status.state_reason || "最优内核基线与安全护栏运行中，无需人工干预"}
             </span>
             {events.length > 0 && (
               <button

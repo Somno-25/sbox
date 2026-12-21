@@ -36,23 +36,32 @@ const (
 	keyTCPECN                = "net.ipv4.tcp_ecn"
 )
 
-// managedSysctlKeys lists all keys saved in baseline snapshots and persisted to sysctl.d.
+// managedSysctlKeys lists all keys actively tuned and persisted to /etc/sysctl.d.
+// Intentionally excludes:
+//   - net.ipv4.tcp_ecn (breaks legacy middleboxes)
+//   - net.ipv4.tcp_fastopen (distinct DPI traffic fingerprint with negligible gain per NaiveProxy/RFC research)
+//   - net.core.rmem_default / wmem_default (inflating defaults wastes RAM on idle UDP/DNS sockets on small VPSs)
 var managedSysctlKeys = []string{
 	keyDefaultQdisc,
 	keyTCPCongestionControl,
 	keyRmemMax,
 	keyWmemMax,
-	keyRmemDefault,
-	keyWmemDefault,
 	keyTCPRmem,
 	keyTCPWmem,
 	keyTCPNotsentLowat,
 	keyTCPSlowStartAfterIdle,
 	keyTCPMTUProbing,
-	keyTCPFastOpen,
 	keyTCPTWReuse,
 	keySomaxconn,
 	keyNetdevMaxBacklog,
+}
+
+// legacySysctlKeys were tuned in pre-v2.2.0 releases and are restored back to their saved
+// baseline.json originals automatically on upgrade or baseline restore.
+var legacySysctlKeys = []string{
+	keyRmemDefault,
+	keyWmemDefault,
+	keyTCPFastOpen,
 }
 
 // RawNetCounters holds cumulative kernel counters read from /proc/net/{dev,snmp} and /proc/meminfo.

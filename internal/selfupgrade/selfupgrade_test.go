@@ -39,6 +39,31 @@ func TestCompareSemver(t *testing.T) {
 	}
 }
 
+func TestShouldAutoUpgradeAgent(t *testing.T) {
+	cases := []struct {
+		master  string
+		agent   string
+		wantTag string
+		wantOK  bool
+	}{
+		{"2.1.1", "2.0.0", "v2.1.1", true},
+		{"v2.1.1", "v2.1.0", "v2.1.1", true},
+		{"2.1.1", "dev", "v2.1.1", true},
+		{"2.1.1", "2.1.1", "", false},
+		{"2.1.0", "2.1.1", "", false},
+		{"dev", "2.0.0", "", false},
+		{"0.1.0", "0.0.9", "", false},
+		{"2.1.1", "", "", false},
+	}
+	for _, tc := range cases {
+		tag, ok := ShouldAutoUpgradeAgent(tc.master, tc.agent)
+		if ok != tc.wantOK || tag != tc.wantTag {
+			t.Errorf("ShouldAutoUpgradeAgent(%q, %q) = (%q, %v), want (%q, %v)",
+				tc.master, tc.agent, tag, ok, tc.wantTag, tc.wantOK)
+		}
+	}
+}
+
 func TestParseChecksumForAsset(t *testing.T) {
 	hash := strings.Repeat("a", 64)
 	content := fmt.Sprintf(`

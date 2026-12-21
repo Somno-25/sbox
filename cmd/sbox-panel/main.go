@@ -325,6 +325,8 @@ func runServe(args []string) error {
 	var apiServer *api.Server
 	var autoCoreInstallMu sync.Mutex
 	autoCoreInstalling := make(map[int64]bool)
+	var autoAgentUpgradeMu sync.Mutex
+	autoAgentUpgraded := make(map[int64]string)
 
 	var clusterHub *cluster.Hub
 	clusterHub = cluster.NewHub(localDriver, cluster.HubCallbacks{
@@ -352,6 +354,52 @@ func runServe(args []string) error {
 				LastSeenAt:   time.Now().UTC(),
 			})
 			hub.PublishLog("info", "cluster", fmt.Sprintf("agent connected: node_id=%d host=%s (%s/%s)", nodeID, hello.Hostname, hello.OS, hello.Arch))
+
+			// Automatically keep remote Agents aligned with Master's release version when an older Agent connects.
+			if targetTag, shouldUp := selfupgrade.ShouldAutoUpgradeAgent(Version, hello.AgentVersion); shouldUp {
+				autoAgentUpgradeMu.Lock()
+				alreadyTried := autoAgentUpgraded[nodeID] == targetTag
+				if !alreadyTried {
+					autoAgentUpgraded[nodeID] = targetTag
+				}
+				autoAgentUpgradeMu.Unlock()
+
+				if !alreadyTried {
+					go func(nid int64, fromVer, toTag string) {
+						upCtx, upCancel := context.WithTimeout(ctx, 3*time.Minute)
+						defer upCancel()
+
+						ctrl, ok := clusterHub.Get(nid)
+						if !ok || !ctrl.IsOnline() {
+							return
+						}
+
+						proxy := ""
+						if n, err := st.GetNode(upCtx, nid); err == nil {
+							proxy = strings.TrimSpace(n.GithubProxy)
+						}
+						if proxy == "" {
+							proxy, _ = st.GetSettingDefault(upCtx, model.SettingGithubProxy, "")
+						}
+
+						hub.PublishLog("info", "cluster", fmt.Sprintf("node_id=%d agent %s lags behind master %s; auto-upgrading agent to %s", nid, fromVer, Version, toTag))
+						res, upErr := ctrl.UpgradePanel(upCtx, selfupgrade.UpgradeOptions{
+							TargetVersion: toTag,
+							ProxyURL:      proxy,
+						})
+						if upErr != nil || !res.Success {
+							msg := res.Message
+							if upErr != nil {
+								msg = upErr.Error()
+							}
+							hub.PublishLog("warn", "cluster", fmt.Sprintf("auto-upgrade agent on node_id=%d to %s failed: %s", nid, toTag, msg))
+							return
+						}
+						hub.PublishLog("info", "cluster", fmt.Sprintf("auto-upgraded agent on node_id=%d: %s -> %s (restarting=%v)", nid, res.FromVersion, res.ToVersion, res.Restarting))
+					}(nodeID, hello.AgentVersion, targetTag)
+					return
+				}
+			}
 
 			// If this new agent does not have sing-box installed yet, auto-install the matching
 			// (or latest stable) sing-box release in the background so the node is ready out of the box.

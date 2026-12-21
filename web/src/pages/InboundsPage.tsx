@@ -20,7 +20,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { formatBytes } from "@/lib/format";
@@ -143,24 +143,29 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
     };
   }, []);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
+
   const loadAll = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    loadAbortRef.current = ctrl;
     const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const [ibRes, certRes, memRes] = await Promise.all([
-        api.listInbounds(activeNodeId),
-        api.listCertificates(activeNodeId).catch(() => ({ certificates: [] })),
-        api.listMembers().catch(() => ({ members: [] })),
+        api.listInbounds(activeNodeId, ctrl.signal),
+        api.listCertificates(activeNodeId, ctrl.signal).catch(() => ({ certificates: [] })),
+        api.listMembers(ctrl.signal).catch(() => ({ members: [] })),
       ]);
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted) return;
       setInbounds(Array.isArray(ibRes.inbounds) ? ibRes.inbounds : []);
       setCertificates(Array.isArray(certRes.certificates) ? certRes.certificates : []);
       setMembers(Array.isArray(memRes.members) ? memRes.members : []);
     } catch (err) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== loadSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
       toast.error("加载入站节点失败", err instanceof ApiError ? err.message : undefined);
     } finally {
-      if (seq === loadSeqRef.current) {
+      if (seq === loadSeqRef.current && !ctrl.signal.aborted) {
         setLoading(false);
       }
     }
@@ -168,6 +173,9 @@ export function InboundsPage({ onNavigate: _onNavigate }: { onNavigate?: (route:
 
   useEffect(() => {
     void loadAll();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadAll]);
 
   const certMap = useMemo(() => {

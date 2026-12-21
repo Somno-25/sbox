@@ -265,24 +265,80 @@ func runServe(args []string) error {
 		}
 	}
 
+	type trafficBatchKey struct {
+		nodeID     int64
+		inboundTag string
+		memberName string
+	}
+	var trafficBatchMu sync.Mutex
+	trafficBatch := make(map[trafficBatchKey][2]int64)
+
+	flushTrafficBatch := func() {
+		trafficBatchMu.Lock()
+		if len(trafficBatch) == 0 {
+			trafficBatchMu.Unlock()
+			return
+		}
+		pending := trafficBatch
+		trafficBatch = make(map[trafficBatchKey][2]int64)
+		trafficBatchMu.Unlock()
+
+		byNode := make(map[int64][]store.TrafficDeltaInput)
+		for k, v := range pending {
+			if v[0] <= 0 && v[1] <= 0 {
+				continue
+			}
+			byNode[k.nodeID] = append(byNode[k.nodeID], store.TrafficDeltaInput{
+				InboundTag: k.inboundTag,
+				MemberName: k.memberName,
+				Upload:     v[0],
+				Download:   v[1],
+			})
+		}
+		nowUTC := time.Now().UTC()
+		for nid, inputs := range byNode {
+			writeCtx, writeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := st.RecordTrafficDeltas(writeCtx, nid, nowUTC, inputs); err != nil {
+				log.Printf("warn: persist traffic deltas (node=%d): %v", nid, err)
+			}
+			writeCancel()
+		}
+	}
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				flushTrafficBatch()
+			}
+		}
+	}()
+	defer flushTrafficBatch()
+
 	persistTraffic := func(nodeID int64, deltas []telemetry.TrafficDelta) {
 		if len(deltas) == 0 {
 			return
 		}
-		inputs := make([]store.TrafficDeltaInput, 0, len(deltas))
+		trafficBatchMu.Lock()
 		for _, d := range deltas {
-			inputs = append(inputs, store.TrafficDeltaInput{
-				InboundTag: d.Inbound,
-				MemberName: d.User,
-				Upload:     d.Upload,
-				Download:   d.Download,
-			})
+			if d.Upload <= 0 && d.Download <= 0 {
+				continue
+			}
+			k := trafficBatchKey{
+				nodeID:     nodeID,
+				inboundTag: d.Inbound,
+				memberName: d.User,
+			}
+			cur := trafficBatch[k]
+			cur[0] += d.Upload
+			cur[1] += d.Download
+			trafficBatch[k] = cur
 		}
-		writeCtx, writeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer writeCancel()
-		if err := st.RecordTrafficDeltas(writeCtx, nodeID, time.Now().UTC(), inputs); err != nil {
-			log.Printf("warn: persist traffic deltas (node=%d): %v", nodeID, err)
-		}
+		trafficBatchMu.Unlock()
 	}
 
 	hub := telemetry.NewHub(func(deltas []telemetry.TrafficDelta) {

@@ -399,7 +399,12 @@ func (s *Server) handleDashboardSummary(w http.ResponseWriter, r *http.Request) 
 	}
 
 	counts, _ := s.store.InboundCountsByNode(ctx)
+	trafficTotals, _ := s.store.TrafficTotalsByNode(ctx)
 	nodeView := s.buildNodeView(*node, counts[node.ID])
+	if tot, ok := trafficTotals[node.ID]; ok {
+		nodeView.TotalUpload = tot[0]
+		nodeView.TotalDownload = tot[1]
+	}
 	coreStatus, metrics, _ := s.nodeSnapshotAndCore(ctx, nodeID, node)
 	clusterSummary := s.computeClusterSummary(ctx)
 
@@ -468,14 +473,26 @@ func (s *Server) handleDashboardStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	cachedTotalNodes := 1
+	if nodes, err := s.store.ListNodes(r.Context()); err == nil && len(nodes) > 0 {
+		cachedTotalNodes = len(nodes)
+	}
+	lastNodeCountAt := time.Now()
+
 	send := func() bool {
+		if time.Since(lastNodeCountAt) >= 15*time.Second {
+			if nodes, err := s.store.ListNodes(r.Context()); err == nil && len(nodes) > 0 {
+				cachedTotalNodes = len(nodes)
+			}
+			lastNodeCountAt = time.Now()
+		}
 		coreStatus, metrics, online := s.nodeSnapshotAndCore(r.Context(), nodeID, node)
 		payload, err := json.Marshal(map[string]any{
 			"node_id": nodeID,
 			"online":  online,
 			"core":    coreStatus,
 			"metrics": metrics,
-			"cluster": s.computeClusterSummary(r.Context()),
+			"cluster": s.computeClusterSummaryFromHub(cachedTotalNodes),
 		})
 		if err != nil {
 			return false

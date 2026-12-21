@@ -109,6 +109,11 @@ export class ApiError extends Error {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  return (err as { name?: string }).name === "AbortError";
+}
+
 let unauthorizedHandler: (() => void) | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
@@ -316,7 +321,7 @@ export const api = {
     }),
 
   // Milestone 3: Cluster Nodes
-  listNodes: () => request<NodesResponse>("/nodes"),
+  listNodes: (signal?: AbortSignal) => request<NodesResponse>("/nodes", { signal }),
 
   createNode: (payload: CreateNodeRequest) =>
     request<CreateNodeResponse>("/nodes", {
@@ -376,12 +381,12 @@ export const api = {
     }),
 
   // Dashboard (node-scoped)
-  getDashboardSummary: (nodeId?: number) =>
-    request<DashboardSummary>(withNodeId("/dashboard/summary", nodeId)),
+  getDashboardSummary: (nodeId?: number, signal?: AbortSignal) =>
+    request<DashboardSummary>(withNodeId("/dashboard/summary", nodeId), { signal }),
 
   // Core lifecycle & upgrades (node-scoped)
-  getCoreStatus: (nodeId?: number) =>
-    request<CoreStatus>(withNodeId("/core/status", nodeId)),
+  getCoreStatus: (nodeId?: number, signal?: AbortSignal) =>
+    request<CoreStatus>(withNodeId("/core/status", nodeId), { signal }),
   startCore: (nodeId?: number) =>
     request<CoreStatus>(withNodeId("/core/start", nodeId), { method: "POST" }),
   stopCore: (nodeId?: number) =>
@@ -413,8 +418,8 @@ export const api = {
     });
   },
 
-  getCoreConfig: (nodeId?: number) =>
-    request<CoreConfigResponse>(withNodeId("/core/config", nodeId)),
+  getCoreConfig: (nodeId?: number, signal?: AbortSignal) =>
+    request<CoreConfigResponse>(withNodeId("/core/config", nodeId), { signal }),
 
   updateCoreOverride: (override_patch: string, nodeId?: number) =>
     request<CoreConfigResponse>(withNodeId("/core/config/override", nodeId), {
@@ -423,12 +428,12 @@ export const api = {
     }),
 
   // Logs (node-scoped)
-  getRecentLogs: (limit = 200, nodeId?: number) =>
-    request<LogsRecentResponse>(withNodeId(`/logs/recent?limit=${limit}`, nodeId)),
+  getRecentLogs: (limit = 200, nodeId?: number, signal?: AbortSignal) =>
+    request<LogsRecentResponse>(withNodeId(`/logs/recent?limit=${limit}`, nodeId), { signal }),
 
   // Connections (node-scoped)
-  getConnections: (nodeId?: number) =>
-    request<ConnectionsResponse>(withNodeId("/connections", nodeId)),
+  getConnections: (nodeId?: number, signal?: AbortSignal) =>
+    request<ConnectionsResponse>(withNodeId("/connections", nodeId), { signal }),
 
   closeConnection: (id: string, nodeId?: number) =>
     request<{ ok?: boolean }>(
@@ -446,8 +451,8 @@ export const api = {
     }),
 
   // Certificates & Tools (node-scoped)
-  listCertificates: (nodeId?: number) =>
-    request<CertificatesResponse>(withNodeId("/certificates", nodeId)),
+  listCertificates: (nodeId?: number, signal?: AbortSignal) =>
+    request<CertificatesResponse>(withNodeId("/certificates", nodeId), { signal }),
 
   createSelfSignedCert: (payload: CreateSelfSignedCertRequest) =>
     request<CertificateItem>("/certificates/self-signed", {
@@ -501,7 +506,7 @@ export const api = {
     }),
 
   // Members (Global)
-  listMembers: () => request<MembersResponse>("/members"),
+  listMembers: (signal?: AbortSignal) => request<MembersResponse>("/members", { signal }),
 
   createMember: (payload: CreateMemberRequest) =>
     request<MemberItem>("/members", {
@@ -531,8 +536,8 @@ export const api = {
     }),
 
   // Inbounds (node-scoped)
-  listInbounds: (nodeId?: number) =>
-    request<InboundsResponse>(withNodeId("/inbounds", nodeId)),
+  listInbounds: (nodeId?: number, signal?: AbortSignal) =>
+    request<InboundsResponse>(withNodeId("/inbounds", nodeId), { signal }),
 
   getInboundDefaults: (protocol: InboundProtocol) =>
     request<InboundDefaultsResponse>(`/inbounds/defaults/${encodeURIComponent(protocol)}`),
@@ -576,17 +581,20 @@ export const api = {
     ),
 
   // Traffic Stats (supports node_id filter; omit or 0 for cluster-wide)
-  getTrafficStats: (params: {
-    range: TrafficRange;
-    node_id?: number;
-    member_id?: number;
-    inbound_id?: number;
-  }) => {
+  getTrafficStats: (
+    params: {
+      range: TrafficRange;
+      node_id?: number;
+      member_id?: number;
+      inbound_id?: number;
+    },
+    signal?: AbortSignal,
+  ) => {
     const qs = new URLSearchParams({ range: params.range });
     if (params.node_id && params.node_id > 0) qs.set("node_id", String(params.node_id));
     if (params.member_id) qs.set("member_id", String(params.member_id));
     if (params.inbound_id) qs.set("inbound_id", String(params.inbound_id));
-    return request<TrafficStatsResponse>(`/traffic/stats?${qs.toString()}`);
+    return request<TrafficStatsResponse>(`/traffic/stats?${qs.toString()}`, { signal });
   },
 
   resetTraffic: (payload: ResetTrafficRequest) =>
@@ -596,8 +604,8 @@ export const api = {
     }),
 
   // Milestone 4: Upstream Outbound Subscriptions
-  listUpstreams: (nodeId?: number) =>
-    request<UpstreamsResponse>(withNodeId("/upstreams", nodeId)),
+  listUpstreams: (nodeId?: number, signal?: AbortSignal) =>
+    request<UpstreamsResponse>(withNodeId("/upstreams", nodeId), { signal }),
 
   createUpstream: (payload: SaveUpstreamRequest) =>
     request<UpstreamSubItem>("/upstreams", {
@@ -622,8 +630,8 @@ export const api = {
     }),
 
   // Milestone 4: Extra Outbounds & One-Click Cloudflare WARP
-  listOutbounds: (nodeId?: number) =>
-    request<OutboundsResponse>(withNodeId("/outbounds", nodeId)),
+  listOutbounds: (nodeId?: number, signal?: AbortSignal) =>
+    request<OutboundsResponse>(withNodeId("/outbounds", nodeId), { signal }),
 
   createOutbound: (payload: SaveExtraOutboundRequest) =>
     request<ExtraOutboundItem>("/outbounds", {
@@ -654,8 +662,8 @@ export const api = {
     }),
 
   // Milestone 4: Live Clash API Proxy Groups
-  listProxyGroups: (nodeId?: number) =>
-    request<ProxyGroupsResponse>(withNodeId("/proxies", nodeId)),
+  listProxyGroups: (nodeId?: number, signal?: AbortSignal) =>
+    request<ProxyGroupsResponse>(withNodeId("/proxies", nodeId), { signal }),
 
   testProxyDelay: (
     payload: { proxy: string; test_url?: string; timeout_ms?: number },
@@ -673,10 +681,11 @@ export const api = {
     }),
 
   // Milestone 4: Visual Routing Rules & Presets
-  listRoutingPresets: () => request<RoutingPresetsResponse>("/routing/presets"),
+  listRoutingPresets: (signal?: AbortSignal) =>
+    request<RoutingPresetsResponse>("/routing/presets", { signal }),
 
-  listRoutingRules: (nodeId?: number) =>
-    request<RoutingRulesResponse>(withNodeId("/routing/rules", nodeId)),
+  listRoutingRules: (nodeId?: number, signal?: AbortSignal) =>
+    request<RoutingRulesResponse>(withNodeId("/routing/rules", nodeId), { signal }),
 
   createRoutingRule: (payload: SaveRouteRuleRequest) =>
     request<RouteRuleItem>("/routing/rules", {
@@ -837,8 +846,8 @@ export const api = {
     }),
 
   // Autonomous Network Tuning (node-scoped)
-  getAutoTuneStatus: (nodeId?: number) =>
-    request<AutoTuneStatus>(withNodeId("/autotune/status", nodeId)),
+  getAutoTuneStatus: (nodeId?: number, signal?: AbortSignal) =>
+    request<AutoTuneStatus>(withNodeId("/autotune/status", nodeId), { signal }),
 
   setAutoTuneEnabled: (enabled: boolean, nodeId?: number) =>
     request<AutoTuneStatus>(withNodeId("/autotune/enabled", nodeId), {

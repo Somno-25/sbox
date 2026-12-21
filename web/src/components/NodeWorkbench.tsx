@@ -82,8 +82,11 @@ export function NodeWorkbench({
   const [confirmRestart, setConfirmRestart] = useState(false);
 
   const nodeOffline = activeNode ? !activeNode.online : false;
-  const coreRunning = Boolean(core?.running) && !nodeOffline;
+  const coreRunning = (core ? Boolean(core.running) : Boolean(activeNode?.core_running)) && !nodeOffline;
+  const coreVersion = core?.version || activeNode?.core_version || "";
   const binaryMissing = !nodeOffline && core?.binary_exists === false;
+  const liveUpSpeed = metrics?.up_speed ?? activeNode?.up_speed ?? 0;
+  const liveDownSpeed = metrics?.down_speed ?? activeNode?.down_speed ?? 0;
 
   const coreState = nodeOffline
     ? "idle"
@@ -100,7 +103,7 @@ export function NodeWorkbench({
     : core?.upgrading
       ? "核心升级中"
       : coreRunning
-        ? `sing-box ${core?.version || "运行中"}`
+        ? `sing-box ${coreVersion || "运行中"}`
         : binaryMissing
           ? "未安装核心"
           : "核心已停止";
@@ -184,12 +187,12 @@ export function NodeWorkbench({
               <div className="hidden items-center gap-2.5 rounded-md border border-hairline bg-recessed px-2.5 py-1 font-mono text-[11px] tabular-nums sm:flex">
                 <span className="flex items-center gap-1 text-uplink" title="当前节点实时上行速率">
                   <ArrowUp className="h-3 w-3" />
-                  {formatSpeed(metrics?.up_speed)}
+                  {formatSpeed(liveUpSpeed)}
                 </span>
                 <span className="h-3 w-px bg-hairline" />
                 <span className="flex items-center gap-1 text-accent" title="当前节点实时下行速率">
                   <ArrowDown className="h-3 w-3" />
-                  {formatSpeed(metrics?.down_speed)}
+                  {formatSpeed(liveDownSpeed)}
                 </span>
               </div>
             )}

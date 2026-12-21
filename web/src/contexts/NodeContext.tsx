@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { api } from "@/lib/api";
@@ -44,6 +45,7 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   const [nodes, setNodes] = useState<NodeView[]>([]);
   const [activeNodeId, setActiveNodeIdState] = useState<number>(() => readInitialNodeId());
   const [loading, setLoading] = useState(true);
+  const lastSnapshotRef = useRef<string>("");
 
   const setActiveNodeId = useCallback((id: number) => {
     const next = Number.isFinite(id) && id > 0 ? id : 1;
@@ -59,7 +61,11 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await api.listNodes();
       const list = Array.isArray(res.nodes) ? res.nodes : [];
-      setNodes(list);
+      const serialized = JSON.stringify(list);
+      if (serialized !== lastSnapshotRef.current) {
+        lastSnapshotRef.current = serialized;
+        setNodes(list);
+      }
       if (list.length > 0) {
         setActiveNodeIdState((curr) => {
           if (list.some((n) => n.id === curr)) return curr;
@@ -83,9 +89,20 @@ export function NodeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void refreshNodes();
     const timer = window.setInterval(() => {
-      void refreshNodes();
+      if (!document.hidden) {
+        void refreshNodes();
+      }
     }, 10_000);
-    return () => window.clearInterval(timer);
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void refreshNodes();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [refreshNodes]);
 
   const activeNode = useMemo(() => {

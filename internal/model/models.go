@@ -91,6 +91,8 @@ type NodeView struct {
 	CoreVersion       string     `json:"core_version"`
 	UpSpeed           int64      `json:"up_speed"`
 	DownSpeed         int64      `json:"down_speed"`
+	TotalUpload       int64      `json:"total_upload"`
+	TotalDownload     int64      `json:"total_download"`
 	ActiveConnections int        `json:"active_connections"`
 	MemBytes          uint64     `json:"mem_bytes"`
 	UptimeSec         int64      `json:"uptime_sec"`

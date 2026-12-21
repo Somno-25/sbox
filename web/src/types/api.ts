@@ -170,6 +170,8 @@ export interface NodeView {
   core_version: string;
   up_speed: number;
   down_speed: number;
+  total_upload?: number;
+  total_download?: number;
   active_connections: number;
   mem_bytes: number;
   inbound_count: number;

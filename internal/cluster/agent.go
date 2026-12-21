@@ -63,6 +63,10 @@ type agentRunner struct {
 
 	deltaMu       sync.Mutex
 	pendingDeltas map[deltaKey]telemetry.TrafficDelta
+
+	autoTuneSentMu      sync.Mutex
+	lastAutoTuneSent    time.Time
+	lastAutoTuneUpdated time.Time
 }
 
 type agentSession struct {
@@ -485,7 +489,13 @@ func (a *agentRunner) sendTelemetry(sess *agentSession) error {
 	var atStatus *autotune.Status
 	if a.autoTuner != nil {
 		st := a.autoTuner.Status()
-		atStatus = &st
+		a.autoTuneSentMu.Lock()
+		if a.lastAutoTuneSent.IsZero() || !st.UpdatedAt.Equal(a.lastAutoTuneUpdated) || time.Since(a.lastAutoTuneSent) >= 15*time.Second {
+			atStatus = &st
+			a.lastAutoTuneUpdated = st.UpdatedAt
+			a.lastAutoTuneSent = time.Now()
+		}
+		a.autoTuneSentMu.Unlock()
 	}
 
 	frame := telemetryFrame{

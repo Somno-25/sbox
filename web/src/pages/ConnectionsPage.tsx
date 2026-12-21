@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play, RefreshCw, Search, Unplug } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { formatBytes, formatRelativeAge } from "@/lib/format";
 import { useNode } from "@/contexts/NodeContext";
 import { useToast } from "@/components/ui/Toast";
@@ -18,42 +18,60 @@ export function ConnectionsPage({ onNavigate }: { onNavigate?: (route: AppRoute)
   const [paused, setPaused] = useState(false);
   const [search, setSearch] = useState("");
   const [closingId, setClosingId] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const nodeOffline = activeNode ? !activeNode.online : false;
 
   const fetchConnections = useCallback(
     async (silent = false) => {
       if (nodeOffline) {
+        abortRef.current?.abort();
         setConnections([]);
         setLoading(false);
         setError(null);
         return;
       }
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const seq = ++reqSeqRef.current;
       if (!silent) setLoading(true);
       try {
-        const res = await api.getConnections(activeNodeId);
+        const res = await api.getConnections(activeNodeId, ctrl.signal);
+        if (seq !== reqSeqRef.current || ctrl.signal.aborted) return;
         setConnections(Array.isArray(res.connections) ? res.connections : []);
         setError(null);
       } catch (err) {
+        if (seq !== reqSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
         setError(
           err instanceof ApiError ? err.message : "无法获取活跃连接（请确认 sing-box 核心运行中）",
         );
       } finally {
-        setLoading(false);
+        if (seq === reqSeqRef.current && !ctrl.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
     [activeNodeId, nodeOffline],
   );
 
   useEffect(() => {
+    setConnections([]);
+    setError(null);
     void fetchConnections(false);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetchConnections]);
 
   useEffect(() => {
     if (paused || nodeOffline) return;
     const timer = window.setInterval(() => {
-      void fetchConnections(true);
-    }, 2000);
+      if (!document.hidden) {
+        void fetchConnections(true);
+      }
+    }, 2500);
     return () => window.clearInterval(timer);
   }, [paused, nodeOffline, fetchConnections]);
 

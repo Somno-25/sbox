@@ -156,13 +156,17 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
     let totalUp = 0;
     let totalDown = 0;
     let totalConns = 0;
+    let totalUploadBytes = 0;
+    let totalDownloadBytes = 0;
     for (const n of nodes) {
       if (n.online) online += 1;
       totalUp += n.up_speed || 0;
       totalDown += n.down_speed || 0;
       totalConns += n.active_connections || 0;
+      totalUploadBytes += n.total_upload || 0;
+      totalDownloadBytes += n.total_download || 0;
     }
-    return { online, totalUp, totalDown, totalConns };
+    return { online, totalUp, totalDown, totalConns, totalUploadBytes, totalDownloadBytes };
   }, [nodes]);
 
   const handleRefresh = async () => {
@@ -489,8 +493,8 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
         </div>
       )}
 
-      {/* Cluster Summary Strip (2x2 on mobile, 4 cols on desktop) */}
-      <div className="grid grid-cols-2 divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      {/* Cluster Summary Strip */}
+      <div className="grid grid-cols-2 divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-surface sm:grid-cols-5 sm:divide-x sm:divide-y-0">
         <div className="px-4 py-3">
           <div className="text-[11px] text-ink-muted">在线节点 / 总节点</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">
@@ -512,6 +516,12 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
           </div>
         </div>
         <div className="px-4 py-3">
+          <div className="text-[11px] text-ink-muted">集群累计总流量</div>
+          <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">
+            {formatBytes(summary.totalUploadBytes + summary.totalDownloadBytes)}
+          </div>
+        </div>
+        <div className="col-span-2 px-4 py-3 sm:col-span-1">
           <div className="text-[11px] text-ink-muted">集群活跃连接总数</div>
           <div className="mt-1 font-mono text-lg font-semibold text-ink tabular-nums">
             {summary.totalConns}
@@ -622,6 +632,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
                 <th className="px-3 py-2.5 font-medium">平台 / 版本 / 核心</th>
                 <th className="px-3 py-2.5 font-medium">公网地址</th>
                 <th className="px-3 py-2.5 text-right font-medium">实时速率与内存</th>
+                <th className="px-3 py-2.5 text-right font-medium">累计流量</th>
                 <th className="px-3 py-2.5 text-right font-medium">入站 / 连接</th>
                 <th className="px-4 py-2.5 text-right font-medium">操作</th>
               </tr>
@@ -629,7 +640,7 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
             <tbody className="divide-y divide-hairline">
               {nodes.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-ink-muted">
+                  <td colSpan={7} className="px-4 py-12 text-center text-ink-muted">
                     {loading ? "正在加载集群节点..." : "未发现已注册节点"}
                   </td>
                 </tr>
@@ -698,6 +709,17 @@ export function NodesPage({ onNavigate }: NodesPageProps) {
                       <div className="text-uplink">↑ {formatSpeed(node.up_speed)}</div>
                       <div className="mt-0.5 text-[10px] text-ink-muted">
                         RAM: {formatBytes(node.mem_bytes)}
+                      </div>
+                    </td>
+
+                    <td className="px-3 py-3 text-right font-mono tabular-nums">
+                      <div className="font-semibold text-ink">
+                        {formatBytes((node.total_upload || 0) + (node.total_download || 0))}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-ink-muted">
+                        <span className="text-uplink">↑ {formatBytes(node.total_upload)}</span>
+                        <span className="mx-1">/</span>
+                        <span className="text-accent">↓ {formatBytes(node.total_download)}</span>
                       </div>
                     </td>
 

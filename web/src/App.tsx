@@ -41,13 +41,35 @@ function parseRoute(): AppRoute {
   return VALID_ROUTES.has(rel as AppRoute) ? (rel as AppRoute) : "/";
 }
 
+function NodeWorkspaceContainer({
+  nodeId,
+  route,
+  onNavigate,
+}: {
+  nodeId: number;
+  route: AppRoute;
+  onNavigate: (next: AppRoute, search?: string) => void;
+}) {
+  const streamMetrics =
+    route === "/core" || route === "/node/dashboard" || route === "/connections";
+  const live = useDashboardStream(true, nodeId, streamMetrics);
+
+  return (
+    <NodeWorkbench route={route} onNavigate={onNavigate} live={live}>
+      {route === "/inbounds" && <InboundsPage onNavigate={onNavigate} />}
+      {route === "/routing" && <RoutingPage onNavigate={onNavigate} />}
+      {route === "/certs" && <CertificatesPage onNavigate={onNavigate} />}
+      {(route === "/core" || route === "/node/dashboard" || route === "/connections") && (
+        <CoreLogsPage live={live} route={route} onNavigate={onNavigate} />
+      )}
+    </NodeWorkbench>
+  );
+}
+
 function WorkspaceShell() {
   const [route, setRoute] = useState<AppRoute>(() => parseRoute());
   const { activeNodeId, activeNode, setActiveNodeId } = useNode();
   const viewMode = getViewMode(route);
-  const streamMetrics =
-    route === "/core" || route === "/node/dashboard" || route === "/connections";
-  const live = useDashboardStream(viewMode === "node", activeNodeId, streamMetrics);
 
   // Normalize unknown or alias URLs on initial load without adding a history entry.
   useEffect(() => {
@@ -120,16 +142,14 @@ function WorkspaceShell() {
       {route === "/subscriptions" && <SubscriptionsPage onNavigate={navigate} />}
       {route === "/settings" && <SettingsPage />}
 
-      {/* Node Mode Pages (Pure 4-Tab Workload Workbench) */}
+      {/* Node Mode Pages (Pure 4-Tab Workload Workbench, keyed by nodeId for instant switch) */}
       {viewMode === "node" && (
-        <NodeWorkbench route={route} onNavigate={navigate} live={live}>
-          {route === "/inbounds" && <InboundsPage onNavigate={navigate} />}
-          {route === "/routing" && <RoutingPage onNavigate={navigate} />}
-          {route === "/certs" && <CertificatesPage onNavigate={navigate} />}
-          {(route === "/core" || route === "/node/dashboard" || route === "/connections") && (
-            <CoreLogsPage live={live} route={route} onNavigate={navigate} />
-          )}
-        </NodeWorkbench>
+        <NodeWorkspaceContainer
+          key={activeNodeId}
+          nodeId={activeNodeId}
+          route={route}
+          onNavigate={navigate}
+        />
       )}
     </AppShell>
   );

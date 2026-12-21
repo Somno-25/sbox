@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, Code2, Copy, RefreshCw, Save } from "lucide-react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, isAbortError } from "@/lib/api";
 import { copyToClipboard } from "@/lib/clipboard";
 import { useToast } from "@/components/ui/Toast";
 import { Button, Textarea } from "@/components/ui/primitives";
@@ -9,7 +9,9 @@ interface CoreConfigEditorProps {
   nodeId: number;
 }
 
-export function CoreConfigEditor({ nodeId }: CoreConfigEditorProps) {
+export const CoreConfigEditor = React.memo(function CoreConfigEditor({
+  nodeId,
+}: CoreConfigEditorProps) {
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -17,23 +19,36 @@ export function CoreConfigEditor({ nodeId }: CoreConfigEditorProps) {
   const [overridePatch, setOverridePatch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const reqSeqRef = useRef(0);
 
   const loadConfig = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getCoreConfig(nodeId);
+      const res = await api.getCoreConfig(nodeId, ctrl.signal);
+      if (seq !== reqSeqRef.current || ctrl.signal.aborted) return;
       setConfigJson(res.config_json || "{}");
       setOverridePatch(res.override_patch || "");
     } catch (err) {
+      if (seq !== reqSeqRef.current || ctrl.signal.aborted || isAbortError(err)) return;
       setError(err instanceof ApiError ? err.message : "加载配置失败");
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current && !ctrl.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [nodeId]);
 
   useEffect(() => {
     void loadConfig();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadConfig]);
 
   const formatPatch = () => {
@@ -189,4 +204,4 @@ export function CoreConfigEditor({ nodeId }: CoreConfigEditorProps) {
       </div>
     </div>
   );
-}
+});

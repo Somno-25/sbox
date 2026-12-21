@@ -640,6 +640,8 @@ func (s *Server) handleCoreRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
+const coreReleasesCacheTTL = 15 * time.Minute
+
 func (s *Server) handleCoreReleases(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	nodeID := parseNodeIDQuery(r, 1, false)
@@ -648,9 +650,24 @@ func (s *Server) handleCoreReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includePre := strings.EqualFold(r.URL.Query().Get("prerelease"), "true")
+	forceRefresh := strings.EqualFold(r.URL.Query().Get("refresh"), "true") || r.URL.Query().Get("refresh") == "1"
 	proxyURL := node.GithubProxy
 	if proxyURL == "" && node.IsLocal {
 		proxyURL, _ = s.store.GetSettingDefault(ctx, model.SettingGithubProxy, "")
+	}
+
+	cacheKey := fmt.Sprintf("%d|%v|%s", nodeID, includePre, proxyURL)
+	if !forceRefresh {
+		s.coreReleasesMu.Lock()
+		if entry, exists := s.coreReleasesCache[cacheKey]; exists && time.Since(entry.fetchedAt) < coreReleasesCacheTTL {
+			cached := append([]coremgr.ReleaseInfo(nil), entry.releases...)
+			s.coreReleasesMu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"releases": cached,
+			})
+			return
+		}
+		s.coreReleasesMu.Unlock()
 	}
 
 	releases, err := ctrl.ListReleases(ctx, includePre, proxyURL)
@@ -661,6 +678,17 @@ func (s *Server) handleCoreReleases(w http.ResponseWriter, r *http.Request) {
 	if releases == nil {
 		releases = []coremgr.ReleaseInfo{}
 	}
+
+	s.coreReleasesMu.Lock()
+	if s.coreReleasesCache == nil {
+		s.coreReleasesCache = make(map[string]cachedCoreReleases)
+	}
+	s.coreReleasesCache[cacheKey] = cachedCoreReleases{
+		releases:  append([]coremgr.ReleaseInfo(nil), releases...),
+		fetchedAt: time.Now(),
+	}
+	s.coreReleasesMu.Unlock()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"releases": releases,
 	})

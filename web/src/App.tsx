@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
 import { buildAppUrl, getRelativeRoute } from "@/lib/basePath";
 import { ThemeProvider } from "@/contexts/ThemeContext";
@@ -9,16 +9,42 @@ import { Button } from "@/components/ui/primitives";
 import { AppShell, getViewMode, ROUTE_TITLES, type AppRoute } from "@/components/AppShell";
 import { NodeWorkbench } from "@/components/NodeWorkbench";
 import { useDashboardStream } from "@/hooks/useDashboardStream";
-import { SetupPage } from "@/pages/SetupPage";
-import { LoginPage } from "@/pages/LoginPage";
-import { NodesPage } from "@/pages/NodesPage";
-import { InboundsPage } from "@/pages/InboundsPage";
-import { MembersPage } from "@/pages/MembersPage";
-import { CertificatesPage } from "@/pages/CertificatesPage";
-import { RoutingPage } from "@/pages/RoutingPage";
-import { SubscriptionsPage } from "@/pages/SubscriptionsPage";
-import { CoreLogsPage } from "@/pages/CoreLogsPage";
-import { SettingsPage } from "@/pages/SettingsPage";
+
+const SetupPage = lazy(() => import("@/pages/SetupPage").then((m) => ({ default: m.SetupPage })));
+const LoginPage = lazy(() => import("@/pages/LoginPage").then((m) => ({ default: m.LoginPage })));
+const NodesPage = lazy(() => import("@/pages/NodesPage").then((m) => ({ default: m.NodesPage })));
+const InboundsPage = lazy(() =>
+  import("@/pages/InboundsPage").then((m) => ({ default: m.InboundsPage })),
+);
+const MembersPage = lazy(() =>
+  import("@/pages/MembersPage").then((m) => ({ default: m.MembersPage })),
+);
+const CertificatesPage = lazy(() =>
+  import("@/pages/CertificatesPage").then((m) => ({ default: m.CertificatesPage })),
+);
+const RoutingPage = lazy(() =>
+  import("@/pages/RoutingPage").then((m) => ({ default: m.RoutingPage })),
+);
+const SubscriptionsPage = lazy(() =>
+  import("@/pages/SubscriptionsPage").then((m) => ({ default: m.SubscriptionsPage })),
+);
+const CoreLogsPage = lazy(() =>
+  import("@/pages/CoreLogsPage").then((m) => ({ default: m.CoreLogsPage })),
+);
+const SettingsPage = lazy(() =>
+  import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
+
+function PageFallback() {
+  return (
+    <div className="flex min-h-[240px] items-center justify-center text-ink-secondary">
+      <div className="flex items-center gap-2 text-xs">
+        <Loader2 className="h-4 w-4 animate-spin text-accent" />
+        <span className="font-mono">加载模块中...</span>
+      </div>
+    </div>
+  );
+}
 
 const VALID_ROUTES: ReadonlySet<AppRoute> = new Set([
   "/",
@@ -56,12 +82,14 @@ function NodeWorkspaceContainer({
 
   return (
     <NodeWorkbench route={route} onNavigate={onNavigate} live={live}>
-      {route === "/inbounds" && <InboundsPage onNavigate={onNavigate} />}
-      {route === "/routing" && <RoutingPage onNavigate={onNavigate} />}
-      {route === "/certs" && <CertificatesPage onNavigate={onNavigate} />}
-      {(route === "/core" || route === "/node/dashboard" || route === "/connections") && (
-        <CoreLogsPage live={live} route={route} onNavigate={onNavigate} />
-      )}
+      <Suspense fallback={<PageFallback />}>
+        {route === "/inbounds" && <InboundsPage onNavigate={onNavigate} />}
+        {route === "/routing" && <RoutingPage onNavigate={onNavigate} />}
+        {route === "/certs" && <CertificatesPage onNavigate={onNavigate} />}
+        {(route === "/core" || route === "/node/dashboard" || route === "/connections") && (
+          <CoreLogsPage live={live} route={route} onNavigate={onNavigate} />
+        )}
+      </Suspense>
     </NodeWorkbench>
   );
 }
@@ -137,10 +165,14 @@ function WorkspaceShell() {
   return (
     <AppShell route={route} onNavigate={navigate}>
       {/* Master Mode Pages */}
-      {route === "/" && <NodesPage onNavigate={navigate} />}
-      {route === "/members" && <MembersPage />}
-      {route === "/subscriptions" && <SubscriptionsPage onNavigate={navigate} />}
-      {route === "/settings" && <SettingsPage />}
+      {viewMode === "master" && (
+        <Suspense fallback={<PageFallback />}>
+          {route === "/" && <NodesPage onNavigate={navigate} />}
+          {route === "/members" && <MembersPage />}
+          {route === "/subscriptions" && <SubscriptionsPage onNavigate={navigate} />}
+          {route === "/settings" && <SettingsPage />}
+        </Suspense>
+      )}
 
       {/* Node Mode Pages (Pure 4-Tab Workload Workbench, keyed by nodeId for instant switch) */}
       {viewMode === "node" && (
@@ -199,11 +231,19 @@ function AuthGate() {
   }
 
   if (!status?.initialized) {
-    return <SetupPage />;
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <SetupPage />
+      </Suspense>
+    );
   }
 
   if (!status.authenticated) {
-    return <LoginPage />;
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <LoginPage />
+      </Suspense>
+    );
   }
 
   return <AuthenticatedWorkspace />;

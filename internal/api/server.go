@@ -3,11 +3,16 @@ package api
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"path"
@@ -21,9 +26,28 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/sbox-panel/sbox-panel/internal/auth"
+	"github.com/sbox-panel/sbox-panel/internal/coremgr"
 	"github.com/sbox-panel/sbox-panel/internal/model"
+	"github.com/sbox-panel/sbox-panel/internal/selfupgrade"
 	"github.com/sbox-panel/sbox-panel/internal/store"
 )
+
+type cachedGzipAsset struct {
+	gzBytes     []byte
+	contentType string
+	etag        string
+}
+
+type cachedUpdateCheck struct {
+	key       string
+	result    selfupgrade.CheckResult
+	fetchedAt time.Time
+}
+
+type cachedCoreReleases struct {
+	releases  []coremgr.ReleaseInfo
+	fetchedAt time.Time
+}
 
 type contextKey string
 
@@ -59,6 +83,14 @@ type Server struct {
 	basePath  atomic.Value // string
 	decoyHTML atomic.Value // string
 	apiRouter chi.Router
+
+	gzipAssetCache sync.Map // map[string]*cachedGzipAsset
+
+	updateCheckMu    sync.Mutex
+	updateCheckCache *cachedUpdateCheck
+
+	coreReleasesMu    sync.Mutex
+	coreReleasesCache map[string]cachedCoreReleases
 
 	autoSyncMu     sync.Mutex
 	autoSyncTimer  *time.Timer
@@ -156,6 +188,8 @@ func (s *Server) buildAPIRouter() chi.Router {
 	r.Head("/sub/{token}", s.handlePublicSubscription)
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(gzipMiddleware)
+
 		// Public auth routes
 		r.Get("/auth/status", s.handleAuthStatus)
 		r.Post("/auth/setup", s.handleAuthSetup)
@@ -384,6 +418,144 @@ func (s *Server) serveNotFoundOrDecoy(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte("404 page not found\n"))
 }
 
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func acceptsGzip(r *http.Request) bool {
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+}
+
+func isCompressibleStaticPath(p string) bool {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".js", ".mjs", ".css", ".html", ".svg", ".json", ".txt", ".xml":
+		return true
+	default:
+		return false
+	}
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	bypass      bool
+}
+
+func (w *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *gzipResponseWriter) WriteHeader(code int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	ct := strings.ToLower(w.Header().Get("Content-Type"))
+	if code == http.StatusNoContent ||
+		code == http.StatusNotModified ||
+		w.Header().Get("Content-Encoding") != "" ||
+		strings.HasPrefix(ct, "text/event-stream") ||
+		strings.HasPrefix(ct, "application/octet-stream") ||
+		strings.HasPrefix(ct, "application/gzip") {
+		w.bypass = true
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Add("Vary", "Accept-Encoding")
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.bypass {
+		return w.ResponseWriter.Write(p)
+	}
+	if w.gz == nil {
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(w.ResponseWriter)
+		w.gz = gz
+	}
+	return w.gz.Write(p)
+}
+
+func (w *gzipResponseWriter) Flush() {
+	if w.gz != nil {
+		_ = w.gz.Flush()
+	}
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (w *gzipResponseWriter) Close() {
+	if w.gz != nil {
+		_ = w.gz.Close()
+		w.gz.Reset(io.Discard)
+		gzipWriterPool.Put(w.gz)
+		w.gz = nil
+	}
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !acceptsGzip(r) ||
+			r.Method == http.MethodHead ||
+			strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+			r.URL.Path == "/api/v1/dashboard/stream" ||
+			r.URL.Path == "/api/v1/logs/stream" ||
+			r.URL.Path == "/api/v1/agent/ws" ||
+			r.URL.Path == "/api/v1/backup/export" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.Close()
+		next.ServeHTTP(gw, r)
+	})
+}
+
+func (s *Server) getCachedGzipAsset(cleaned string) (*cachedGzipAsset, error) {
+	if v, ok := s.gzipAssetCache.Load(cleaned); ok {
+		return v.(*cachedGzipAsset), nil
+	}
+	raw, err := fs.ReadFile(s.staticFS, cleaned)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gz.Write(raw); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	ct := mime.TypeByExtension(path.Ext(cleaned))
+	if ct == "" {
+		ct = http.DetectContentType(raw)
+	}
+	entry := &cachedGzipAsset{
+		gzBytes:     buf.Bytes(),
+		contentType: ct,
+		etag:        `"` + hex.EncodeToString(sum[:8]) + `"`,
+	}
+	actual, _ := s.gzipAssetCache.LoadOrStore(cleaned, entry)
+	return actual.(*cachedGzipAsset), nil
+}
+
 func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request, relPath, basePath string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -393,7 +565,7 @@ func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request, relPath, baseP
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(injectBasePath([]byte("<!doctype html><html><head><title>sbox-panel</title></head><body><h1>sbox-panel</h1></body></html>"), basePath))
+		_, _ = w.Write(injectBasePath([]byte("<!doctype html><html><head><title>sbox-panel</title></head><body><h1>sbox-panel</h1></body></html>"), basePath, nil))
 		return
 	}
 
@@ -402,6 +574,24 @@ func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request, relPath, baseP
 		if info, err := fs.Stat(s.staticFS, cleaned); err == nil && !info.IsDir() {
 			if strings.HasPrefix(cleaned, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			if isCompressibleStaticPath(cleaned) && acceptsGzip(r) {
+				if cached, err := s.getCachedGzipAsset(cleaned); err == nil {
+					w.Header().Set("Vary", "Accept-Encoding")
+					w.Header().Set("ETag", cached.etag)
+					if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == cached.etag {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("Content-Type", cached.contentType)
+					w.Header().Set("Content-Encoding", "gzip")
+					w.Header().Set("Content-Length", strconv.Itoa(len(cached.gzBytes)))
+					w.WriteHeader(http.StatusOK)
+					if r.Method != http.MethodHead {
+						_, _ = w.Write(cached.gzBytes)
+					}
+					return
+				}
 			}
 			http.ServeFileFS(w, r, s.staticFS, cleaned)
 			return
@@ -419,22 +609,47 @@ func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request, relPath, baseP
 		return
 	}
 
-	injected := injectBasePath(rawIndex, basePath)
+	authBootstrap := s.buildAuthStatus(r.Context(), r)
+	injected := injectBasePath(rawIndex, basePath, authBootstrap)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if acceptsGzip(r) && r.Method != http.MethodHead {
+		var buf bytes.Buffer
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(&buf)
+		_, _ = gz.Write(injected)
+		_ = gz.Close()
+		gz.Reset(io.Discard)
+		gzipWriterPool.Put(gz)
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(injected)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(injected)
 	}
 }
 
-func injectBasePath(htmlBytes []byte, basePath string) []byte {
+func injectBasePath(htmlBytes []byte, basePath string, authBootstrap map[string]any) []byte {
 	encodedBP, _ := json.Marshal(basePath)
+	bootstrapJS := ""
+	if authBootstrap != nil {
+		if encodedAuth, err := json.Marshal(authBootstrap); err == nil {
+			// Escape "</" so JSON strings cannot break out of the inline <script> tag.
+			safeAuth := strings.ReplaceAll(string(encodedAuth), "</", `<\/`)
+			bootstrapJS = fmt.Sprintf("window.__PANEL_AUTH_BOOTSTRAP__ = %s;", safeAuth)
+		}
+	}
 	var snippet string
 	if basePath != "" {
-		snippet = fmt.Sprintf(`<base href="%s/"><script>window.__PANEL_BASE_PATH__ = %s;</script>`, escapeAttr(basePath), string(encodedBP))
+		snippet = fmt.Sprintf(`<base href="%s/"><script>window.__PANEL_BASE_PATH__ = %s;%s</script>`, escapeAttr(basePath), string(encodedBP), bootstrapJS)
 	} else {
-		snippet = fmt.Sprintf(`<script>window.__PANEL_BASE_PATH__ = %s;</script>`, string(encodedBP))
+		snippet = fmt.Sprintf(`<script>window.__PANEL_BASE_PATH__ = %s;%s</script>`, string(encodedBP), bootstrapJS)
 	}
 
 	lower := bytes.ToLower(htmlBytes)

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"math"
 	"net/http"
@@ -12,8 +13,7 @@ import (
 	"github.com/sbox-panel/sbox-panel/internal/store"
 )
 
-func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+func (s *Server) buildAuthStatus(ctx context.Context, r *http.Request) map[string]any {
 	initVal, _ := s.store.GetSettingDefault(ctx, model.SettingInitialized, "false")
 	totpVal, _ := s.store.GetSettingDefault(ctx, model.SettingTOTPEnabled, "false")
 	initialized := initVal == "true"
@@ -32,7 +32,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	pwDisabled, _ := s.store.GetSettingDefault(ctx, model.SettingPasswordLoginDisabled, "false")
 	passkeyCount := len(s.loadStoredPasskeys(ctx))
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"initialized":             initialized,
 		"authenticated":           authenticated,
 		"username":                username,
@@ -41,7 +41,11 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		"panel_version":           s.panelVersion,
 		"password_login_disabled": pwDisabled == "true" && passkeyCount > 0,
 		"passkey_count":           passkeyCount,
-	})
+	}
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildAuthStatus(r.Context(), r))
 }
 
 func (s *Server) handleAuthSetup(w http.ResponseWriter, r *http.Request) {

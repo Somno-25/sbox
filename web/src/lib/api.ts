@@ -115,6 +115,7 @@ export function isAbortError(err: unknown): boolean {
 }
 
 let unauthorizedHandler: (() => void) | null = null;
+let inFlightPanelUpdateCheck: Promise<PanelUpdateCheckResult> | null = null;
 
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
   unauthorizedHandler = fn;
@@ -360,7 +361,22 @@ export const api = {
   // Panel Self-Upgrade (Master & Remote Agents)
   getPanelVersion: () => request<PanelVersionInfo>("/panel/version"),
 
-  checkPanelUpdate: () => request<PanelUpdateCheckResult>("/panel/update/check"),
+  checkPanelUpdate: (refresh = false) => {
+    if (!refresh && inFlightPanelUpdateCheck) {
+      return inFlightPanelUpdateCheck;
+    }
+    const p = request<PanelUpdateCheckResult>(
+      refresh ? "/panel/update/check?refresh=1" : "/panel/update/check",
+    ).finally(() => {
+      if (inFlightPanelUpdateCheck === p) {
+        inFlightPanelUpdateCheck = null;
+      }
+    });
+    if (!refresh) {
+      inFlightPanelUpdateCheck = p;
+    }
+    return p;
+  },
 
   upgradeMasterPanel: (payload?: PanelUpgradeRequest) =>
     request<PanelSelfUpgradeResult>("/panel/upgrade", {

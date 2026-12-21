@@ -391,3 +391,37 @@ Udp: 2000 0 1 1500 7 0 0 0 0
 		t.Fatalf("ReadSysctl expected 1, got %q (err=%v)", got, err)
 	}
 }
+
+func TestRecentEventsPersistAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	fb := newFakeBackend(2.0, "cubic bbr")
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	eng1 := NewEngine(Options{
+		DataDir: dir,
+		Backend: fb,
+		Now:     func() time.Time { return now },
+	})
+	eng1.Bootstrap()
+	st1 := eng1.Status()
+	if len(st1.RecentEvents) != 1 {
+		t.Fatalf("expected 1 bootstrap event, got %d", len(st1.RecentEvents))
+	}
+
+	// Simulate panel/agent upgrade & restart on the same DataDir with sysctl already tuned.
+	now = now.Add(10 * time.Minute)
+	eng2 := NewEngine(Options{
+		DataDir: dir,
+		Backend: fb,
+		Now:     func() time.Time { return now },
+	})
+	eng2.Bootstrap()
+	st2 := eng2.Status()
+	if len(st2.RecentEvents) != 1 {
+		t.Fatalf("expected persisted bootstrap event to survive restart, got %+v", st2.RecentEvents)
+	}
+	if st2.RecentEvents[0].Reason != st1.RecentEvents[0].Reason {
+		t.Fatalf("persisted event mismatch: got %q, want %q", st2.RecentEvents[0].Reason, st1.RecentEvents[0].Reason)
+	}
+}
+
